@@ -1,0 +1,23 @@
+namespace bloodbox.record
+
+test "clock readings are recorded and replayed in order" {
+    let log = std.sync.Shared.new_mutex(Vec.new<u64>())
+    let recorder = std.sync.Shared.share(log)
+    provide { std.sys.Clock.Test, bloodbox.record.Clock.Recording(move recorder) } {
+        std.sys.Clock.Test.set_step(std.time.nanos(0))
+        std.sys.Clock.Test.advance(std.time.nanos(5))
+        assert std.sys.Clock.now() == 5
+        std.sys.Clock.Test.advance(std.time.nanos(7))
+        assert std.sys.Clock.now() == 12
+        std.time.sleep(std.time.nanos(3))
+        assert std.sys.Clock.now() == 15
+    }
+    let replayer = std.sync.Shared.share(log)
+    provide { std.sys.Clock.Fixed, bloodbox.replay.Clock.Replay(move replayer) } {
+        assert std.sys.Clock.now() == 5
+        assert std.sys.Clock.now() == 12
+        assert std.sys.Clock.now() == 15
+    }
+    std.sync.Shared.with_mutex(log) { mut entries => assert entries.len() == 0 }
+    std.sync.Shared.release_mutex(move log)
+}
