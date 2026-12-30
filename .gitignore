@@ -1,0 +1,11 @@
+.blood/
+*.tape.jsonl
+tapes/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bloodbox

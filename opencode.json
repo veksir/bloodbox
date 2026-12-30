@@ -1,0 +1,34 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["docs/PROYECTO.md", "docs/ESTADO.md"],
+  "permission": {
+    "bash": {
+      "*": "ask",
+      "blood test*": "allow",
+      "blood check*": "allow",
+      "blood lint*": "allow",
+      "blood guide*": "allow",
+      "blood map*": "allow",
+      "git status*": "allow",
+      "git diff*": "allow",
+      "git log*": "allow",
+      "git branch --show-current": "allow",
+      "git remote -v": "allow",
+      "git fetch*": "allow",
+      "git switch main*": "allow",
+      "git pull --ff-only*": "allow",
+      "gh pr view*": "allow",
+      "gh pr checks*": "allow",
+      "gh pr list*": "allow",
+      "gh repo view*": "allow",
+      "gh api*": "ask",
+      "git push*": "ask",
+      "gh pr create*": "ask",
+      "gh pr merge*": "ask",
+      "git push --force*": "deny",
+      "git push -f*": "deny",
+      "gh pr merge --admin*": "deny",
+      "rm -rf *": "deny"
+    }
+  }
+}
