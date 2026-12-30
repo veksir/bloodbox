@@ -1,0 +1,10 @@
+namespace bloodbox.record
+
+pub layer Clock.Recording(move records: std.sync.Shared<std.sync.Mutex<Vec<u64>>>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 {
+        let t = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(records) { mut log => log.push(t) }
+        t
+    }
+    ..
+}

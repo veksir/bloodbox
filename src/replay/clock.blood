@@ -1,0 +1,10 @@
+namespace bloodbox.replay
+
+pub layer Clock.Replay(move records: std.sync.Shared<std.sync.Mutex<Vec<u64>>>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex(records) { mut log =>
+            log.remove(0) ?? 0
+        }
+    }
+    ..
+}

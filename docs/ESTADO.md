@@ -42,3 +42,19 @@
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** ninguna.
+
+## T0.2 — H1: grabar y reproducir el reloj
+
+- **Tarea:** T0.2 H1: validar que `std.sys.Clock` se puede envolver para grabar y reproducir lecturas.
+- **Rama:** `spike/t0-2-clock` (local; sin publicar).
+- **Resultado:** completada.
+  - Añadida la capa `bloodbox.record.Clock.Recording` en `src/record/clock.blood`: graba cada lectura de `now()` en un `std.sync.Shared<std.sync.Mutex<Vec<u64>>>` y delega el resto de operaciones con `..`.
+  - Añadida la capa `bloodbox.replay.Clock.Replay` en `src/replay/clock.blood`: devuelve las lecturas grabadas en orden FIFO y delega el resto de operaciones.
+  - Añadido el test de integración en `src/record/clock_tests.blood`: graba tres lecturas con `std.sys.Clock.Test` (incluyendo avance mediante `std.time.sleep`), las reproduce con `std.sys.Clock.Fixed` y comprueba que la cola queda vacía.
+  - Verificado que `provide` acepta capas parametrizadas con estado lineal `move` y lo libera automáticamente al salir del bloque.
+- **Pendientes:** T0.3 (H2: interceptar una petición HTTP saliente y una entrante); publicar la rama si se solicita.
+- **Comandos ejecutados:**
+  - `blood test` → `ok listed=0 picked=2 executed=1 passed=2 failed=0 skipped=0 refused=0 cached=1`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** ninguna; la sintaxis de `provide` con capa parametrizada se validó compilando y ejecutando el test.
