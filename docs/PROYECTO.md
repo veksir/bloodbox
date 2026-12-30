@@ -208,7 +208,7 @@ bloodbox/
 ├── opencode.json
 ├── README.md  LICENSE  CHANGELOG.md  CONTRIBUTING.md  SECURITY.md
 ├── .gitignore  .editorconfig
-├── .opencode/commands/   tarea.md  verificar.md  revisar.md
+├── .opencode/commands/   tarea.md  publicar.md  verificar.md  revisar.md
 ├── .github/
 │   ├── workflows/        ci.yml  pr-title.yml  release.yml
 │   ├── ISSUE_TEMPLATE/   bug.md  tarea.md
@@ -297,13 +297,15 @@ Reglas: todo bug corregido lleva primero un test que falla. Los tests no usan re
 - Un commit es un cambio lógico y deja el proyecto en verde.
 - Un PR por tarea, con squash merge; el título del PR sigue el mismo formato.
 - SemVer: `v0.x.y`. `CHANGELOG.md` se actualiza en cada release.
-- Prohibido: `push --force` a `main`, `--no-verify`, subir secretos o cintas reales.
+- Publicación: tras la puerta de calidad (`blood test`, `blood check`, `blood lint`), usar `.opencode/commands/publicar.md`: push de la rama, PR contra `main`, auto-merge squash con borrado de rama, espera de checks y actualización de `main` local.
+- El repositorio tiene el auto-merge activado, solo permite squash y borra la rama al fusionar; merge commit y rebase están desactivados.
+- Prohibido: `push --force` a `main`, `--admin`, `--no-verify`, saltar o desactivar protecciones, subir secretos o cintas reales.
 
-**Protección de `main` (configurar a mano en GitHub):** exigir PR, exigir los checks `ci` y `pr-title`, bloquear force push y borrado, activar secret scanning y push protection. Con una sola persona no se exige aprobación de terceros.
+**Protección de `main` (aplicada en GitHub y verificada con `gh api`):** PR obligatorio sin aprobaciones, checks `ci` y `pr-title` requeridos con la rama al día, aplicada también a administradores, sin force push ni borrado. Activar secret scanning y push protection.
 
 ## 13. Automatización en GitHub
 
-La versión `0.0.27` es la más reciente vista al escribir esto. Verifícala en Releases antes de fijarla, y usa la misma en `package.blood` y en los workflows. Los workflows no se han ejecutado todavía: se ajustan en T0.1.
+La versión `0.0.27` es la más reciente vista al escribir esto. Verifícala en Releases antes de fijarla, y usa la misma en `package.blood` y en los workflows. Los checks `ci` y `pr-title` son requeridos por la protección de `main`; el auto-merge squash se completa cuando ambos están en verde.
 
 `.github/workflows/ci.yml`
 
@@ -429,12 +431,21 @@ Plantillas de issue: **bug** (versión, pasos, esperado, obtenido, ejemplo míni
 - Si falla la misma cosa 3 veces, detente y explica.
 - Si el diseño no es viable, escribe un ADR y pregunta.
 
+## Publicación
+- Solo publica cuando te lo pidan. No hagas push, PR, merge, tags ni releases por iniciativa propia.
+- Antes de publicar, la puerta de calidad debe estar en verde y el diff revisado.
+- Usa el flujo de `.opencode/commands/publicar.md`: push de la rama, PR contra `main`, auto-merge squash con borrado de rama, espera de `ci` y `pr-title`, y actualización de `main` local.
+- El PR se integra solo mediante auto-merge squash; no hagas merge manual ni directo a `main`.
+- `main` está protegida: PR obligatorio sin aprobaciones, checks `ci` y `pr-title` requeridos también para administradores, sin force push ni borrado.
+- Si la publicación o los checks fallan, detente e informa; no desactives ni esquives protecciones.
+
 ## Prohibido
 - Borrar, saltar o debilitar tests.
 - Añadir dependencias sin explicar el motivo.
 - Llamar a servicios reales durante la reproducción.
 - Escribir secretos o datos personales en cintas, logs o fixtures.
 - Hacer push, merge, tags o releases sin que te lo pidan.
+- Hacer push directo o force push a `main`, usar `--admin` o desactivar/saltar protecciones.
 
 ## Al terminar
 Actualiza docs/ESTADO.md: tarea, resultado, pendientes, comandos ejecutados y su salida resumida.
@@ -454,9 +465,25 @@ Actualiza docs/ESTADO.md: tarea, resultado, pendientes, comandos ejecutados y su
       "blood lint*": "allow",
       "blood guide*": "allow",
       "blood map*": "allow",
-      "git status": "allow",
+      "git status*": "allow",
       "git diff*": "allow",
+      "git log*": "allow",
+      "git branch --show-current": "allow",
+      "git remote -v": "allow",
+      "git fetch*": "allow",
+      "git switch main*": "allow",
+      "git pull --ff-only*": "allow",
+      "gh pr view*": "allow",
+      "gh pr checks*": "allow",
+      "gh pr list*": "allow",
+      "gh repo view*": "allow",
+      "gh api*": "ask",
       "git push*": "ask",
+      "gh pr create*": "ask",
+      "gh pr merge*": "ask",
+      "git push --force*": "deny",
+      "git push -f*": "deny",
+      "gh pr merge --admin*": "deny",
       "rm -rf *": "deny"
     }
   }
@@ -473,6 +500,23 @@ description: Ejecuta una tarea del plan
 ---
 Ejecuta solo la tarea $ARGUMENTS de docs/PROYECTO.md.
 Primero muestra plan, archivos a tocar y criterio de aceptación. Espera mi aprobación.
+Al terminar, ejecuta blood test, blood check y blood lint y actualiza docs/ESTADO.md. No hagas push, PR ni auto-merge sin que te lo pidan; para publicar usa `.opencode/commands/publicar.md`.
+```
+
+`.opencode/commands/publicar.md`
+
+```markdown
+---
+description: Verifica, publica la rama y espera el auto-merge
+---
+Publica el trabajo actual de la rama sin saltar protecciones:
+1. Ejecuta `blood test`, `blood check` y `blood lint`. Si algo falla, detente y muestra la salida real.
+2. Revisa `git status` y `git diff`. No debe haber cambios sin commitear, secretos ni tests o protecciones debilitados. Si faltan commits, usa Conventional Commits.
+3. Haz `git push -u origin <rama>` sin `--force`.
+4. Si no hay PR abierto contra `main`, créalo con `gh pr create --base main --fill` con título Conventional Commits. Si ya existe, reutilízalo.
+5. Activa el auto-merge con squash y borrado de rama: `gh pr merge --auto --squash --delete-branch`. No hagas merge manual ni uses `--admin`.
+6. Espera los checks requeridos con `gh pr checks --watch` y confirma el estado con `gh pr view --json state,mergeStateStatus,autoMergeRequest,statusCheckRollup`. Si algún check falla, detente y no desactives la protección.
+7. Cuando el PR esté fusionado, actualiza `main`: `git switch main`, `git pull --ff-only` y borra la rama local si ya no hace falta.
 ```
 
 `.opencode/commands/verificar.md`
