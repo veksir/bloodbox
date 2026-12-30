@@ -210,7 +210,7 @@ bloodbox/
 ├── .gitignore  .editorconfig
 ├── .opencode/commands/   tarea.md  publicar.md  verificar.md  revisar.md
 ├── .github/
-│   ├── workflows/        ci.yml  pr-title.yml  release.yml
+│   ├── workflows/        ci.yml  pr-title.yml  release.yml  dependabot-auto-merge.yml
 │   ├── ISSUE_TEMPLATE/   bug.md  tarea.md
 │   ├── pull_request_template.md
 │   └── dependabot.yml
@@ -381,6 +381,38 @@ jobs:
 ```
 
 La primera versión publica solo el código fuente. Antes de crear el tag, `main` debe estar en verde.
+
+`.github/workflows/dependabot-auto-merge.yml`
+
+```yaml
+name: dependabot-auto-merge
+on:
+  pull_request:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  dependabot-auto-merge:
+    runs-on: ubuntu-24.04
+    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'veksir/bloodbox' && github.event.pull_request.head.repo.full_name == github.repository }}
+
+    steps:
+      - name: Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@d7267f607e9d3fb96fc2fbe83e0af444713e90b7
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+      - name: Enable auto-merge for minor and patch updates
+        if: ${{ steps.metadata.outputs.update-type == 'version-update:semver-minor' || steps.metadata.outputs.update-type == 'version-update:semver-patch' }}
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh pr merge --auto --squash --delete-branch "$PR_URL"
+```
+
+El auto-merge de Dependabot solo se activa para actualizaciones `minor` y `patch`; las actualizaciones `major` quedan abiertas para revisión manual.
 
 `.github/dependabot.yml`
 
