@@ -1,0 +1,18 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["docs/PROYECTO.md", "docs/ESTADO.md"],
+  "permission": {
+    "bash": {
+      "*": "ask",
+      "blood test*": "allow",
+      "blood check*": "allow",
+      "blood lint*": "allow",
+      "blood guide*": "allow",
+      "blood map*": "allow",
+      "git status": "allow",
+      "git diff*": "allow",
+      "git push*": "ask",
+      "rm -rf *": "deny"
+    }
+  }
+}
