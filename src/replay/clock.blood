@@ -1,10 +1,220 @@
 namespace bloodbox.replay
 
-pub layer Clock.Replay(move records: std.sync.Shared<std.sync.Mutex<Vec<u64>>>): std.sys.Clock needs { std.sys.Clock } {
-    fn now() -> u64 {
-        std.sync.Shared.with_mutex(records) { mut log =>
-            log.remove(0) ?? 0
+pub const MAX_READS_AFTER_DIVERGENCE: u64 = 4u64
+
+const MARKER_NOW: u64 = 0u64
+const MARKER_WALL_NS: i64 = 0i64
+const MARKER_ZONE_OFFSET: i64 = 0i64
+
+priv fn event_op(event: bloodbox.core.ClockEvent) -> bloodbox.core.ClockOp {
+    match event {
+        bloodbox.core.ClockEvent.Now(_) => bloodbox.core.ClockOp.Now,
+        bloodbox.core.ClockEvent.Wall(_) => bloodbox.core.ClockOp.Wall,
+        bloodbox.core.ClockEvent.ZoneOffset { .. } => bloodbox.core.ClockOp.ZoneOffset,
+        bloodbox.core.ClockEvent.ZoneOffsetFailed { .. } => bloodbox.core.ClockOp.ZoneOffset,
+        bloodbox.core.ClockEvent.Sleep(_) => bloodbox.core.ClockOp.Sleep,
+    }
+}
+
+priv fn diverged(mut state: bloodbox.core.ClockTape) -> bool {
+    if state.divergence is .Some(_) {
+        assert state.reads_after_divergence < MAX_READS_AFTER_DIVERGENCE
+        state.reads_after_divergence += 1u64
+        true
+    } else {
+        false
+    }
+}
+
+priv fn record_divergence(
+    mut state: bloodbox.core.ClockTape,
+    event: u64,
+    expected: Option<bloodbox.core.ClockOp>,
+    obtained: Option<bloodbox.core.ClockOp>,
+) {
+    if state.divergence is .None {
+        state.divergence = .Some(bloodbox.core.Divergence {
+            event: event,
+            expected: expected,
+            obtained: obtained,
+        })
+    }
+}
+
+priv fn replay_now(mut state: bloodbox.core.ClockTape) -> u64 {
+    if diverged(mut state) {
+        return MARKER_NOW
+    }
+    let index = state.next
+    if index >= state.events.len() {
+        record_divergence(
+            mut state,
+            index + 1u64,
+            .None,
+            .Some(bloodbox.core.ClockOp.Now),
+        )
+        return MARKER_NOW
+    }
+    let expected = event_op(state.events[index])
+    if expected != .Now {
+        record_divergence(
+            mut state,
+            index + 1u64,
+            .Some(expected),
+            .Some(bloodbox.core.ClockOp.Now),
+        )
+        return MARKER_NOW
+    }
+    let value: u64 = match state.events[index] {
+        .Now(v) => v,
+        _ => MARKER_NOW,
+    }
+    state.next += 1u64
+    value
+}
+
+priv fn replay_wall(mut state: bloodbox.core.ClockTape) -> std.time.Timestamp {
+    if diverged(mut state) {
+        return std.time.Timestamp { ns: MARKER_WALL_NS }
+    }
+    let index = state.next
+    if index >= state.events.len() {
+        record_divergence(
+            mut state,
+            index + 1u64,
+            .None,
+            .Some(bloodbox.core.ClockOp.Wall),
+        )
+        return std.time.Timestamp { ns: MARKER_WALL_NS }
+    }
+    let expected = event_op(state.events[index])
+    if expected != .Wall {
+        record_divergence(
+            mut state,
+            index + 1u64,
+            .Some(expected),
+            .Some(bloodbox.core.ClockOp.Wall),
+        )
+        return std.time.Timestamp { ns: MARKER_WALL_NS }
+    }
+    let value: i64 = match state.events[index] {
+        .Wall(v) => v,
+        _ => MARKER_WALL_NS,
+    }
+    state.next += 1u64
+    std.time.Timestamp { ns: value }
+}
+
+priv fn replay_zone_offset(
+    mut state: bloodbox.core.ClockTape,
+    _at: std.time.Timestamp,
+) -> i64 fails { std.sys.IoError } {
+    if diverged(mut state) {
+        return MARKER_ZONE_OFFSET
+    }
+    let index = state.next
+    if index >= state.events.len() {
+        record_divergence(
+            mut state,
+            index + 1u64,
+            .None,
+            .Some(bloodbox.core.ClockOp.ZoneOffset),
+        )
+        return MARKER_ZONE_OFFSET
+    }
+    let expected = event_op(state.events[index])
+    if expected != .ZoneOffset {
+        record_divergence(
+            mut state,
+            index + 1u64,
+            .Some(expected),
+            .Some(bloodbox.core.ClockOp.ZoneOffset),
+        )
+        return MARKER_ZONE_OFFSET
+    }
+    state.next += 1u64
+    match state.events[index] {
+        .ZoneOffset { value, .. } => value,
+        .ZoneOffsetFailed { error, .. } => fail error.clone(),
+        _ => MARKER_ZONE_OFFSET,
+    }
+}
+
+priv fn replay_sleep(mut state: bloodbox.core.ClockTape) {
+    if diverged(mut state) {
+        return
+    }
+    let index = state.next
+    if index >= state.events.len() {
+        record_divergence(
+            mut state,
+            index + 1u64,
+            .None,
+            .Some(bloodbox.core.ClockOp.Sleep),
+        )
+        return
+    }
+    let expected = event_op(state.events[index])
+    if expected != .Sleep {
+        record_divergence(
+            mut state,
+            index + 1u64,
+            .Some(expected),
+            .Some(bloodbox.core.ClockOp.Sleep),
+        )
+        return
+    }
+    state.next += 1u64
+}
+
+priv fn finish(
+    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.ClockTape>>,
+) -> () fails { bloodbox.core.Divergence } {
+    let pending: Option<bloodbox.core.Divergence> = std.sync.Shared.with_mutex(tape) { mut state =>
+        if state.divergence is .Some(d) {
+            .Some(d)
+        } else if state.next < state.events.len() {
+            let index = state.next
+            let expected = event_op(state.events[index])
+            let d = bloodbox.core.Divergence {
+                event: index + 1u64,
+                expected: .Some(expected),
+                obtained: .None,
+            }
+            state.divergence = .Some(d)
+            .Some(d)
+        } else {
+            .None
         }
     }
-    ..
+    match pending {
+        .Some(d) => fail d,
+        .None => (),
+    }
+}
+
+pub layer Clock.Replay(move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.ClockTape>>): std.sys.Clock {
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex(tape) { mut state =>
+            replay_now(mut state)
+        }
+    }
+
+    fn wall() -> std.time.Timestamp {
+        std.sync.Shared.with_mutex(tape) { mut state =>
+            replay_wall(mut state)
+        }
+    }
+
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex(tape) { mut state =>
+            replay_zone_offset(mut state, t)?
+        }
+    }
+
+    fn sleep(d: std.time.Duration) {
+        std.sync.Shared.with_mutex(tape) { mut state =>
+            replay_sleep(mut state)
+        }
+    }
 }

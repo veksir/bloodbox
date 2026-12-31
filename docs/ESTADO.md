@@ -58,3 +58,22 @@
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** ninguna; la sintaxis de `provide` con capa parametrizada se validó compilando y ejecutando el test.
+
+## T0.2 — Corrección del reloj: grabación completa y divergencias
+
+- **Tarea:** revisar los tests de T0.2 y corregir grabación/reproducción del reloj con sus divergencias.
+- **Rama:** `fix/t0-2-clock`.
+- **Resultado:** completada.
+  - Se mantiene `std.sys.Clock` como servicio; se descarta un reloj propio de Bloodbox.
+  - Decisión aceptada en `docs/adr/0001-divergencias-reloj-replay.md`: el replay no usa el reloj real, guarda la primera divergencia en estado compartido y devuelve marcadores (`0u64`, `TimeStamp { ns: 0 }`, `0i64`, `sleep` sin espera); `finish` comprueba divergencia y eventos sin consumir y falla con `bloodbox.core.Divergence`; tras la divergencia se permiten 4 lecturas y la 5.ª dispara `assert`.
+  - Añadido `src/core/clock.blood` con `ClockOp`, `ClockEvent`, `Divergence` y `ClockTape`.
+  - `src/record/clock.blood` graba explícitamente `now`, `wall`, `zone_offset` (valor e `IoError`) y `sleep`, sin `..`.
+  - `src/replay/clock.blood` implementa explícitamente las cuatro operaciones sin `needs` ni `..`, con estado `Shared<Mutex<ClockTape>>`, primera divergencia, marcadores, límite de lecturas y `finish`.
+  - Tests: `src/record/clock_tests.blood` conserva y amplía la grabación/reproducción; `src/replay/clock_tests.blood` cubre `wall`, `zone_offset` con valor y error, `sleep` sin espera, `now`, orden/mezcla, lectura extra, operación distinta, evento sobrante, primera divergencia y límite de 4 lecturas marcadoras.
+- **Pendientes:** fusionar el PR de esta rama; T0.3 (H2: interceptar HTTP saliente y entrante) en `spike/t0-3-http` (commit local `677d25b`), sin publicar.
+- **Comandos ejecutados:**
+  - `blood test` → `ok listed=0 picked=7 executed=6 passed=7 failed=0 skipped=0 refused=0 cached=1`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+  - Pruebas de sondeo: capa con `fails { Divergence }` → `rejected type_mismatch`; `fails` en capa → `rejected unhandled_failure`; prueba previa de `sleep_in_test`/`unwired_export` eliminada al marcar helpers `priv fn` y centralizar la llamada de `sleep` en tests.
+- **Incidencias:** Blood no permite ampliar `fails` en las operaciones del reloj; se resolvió con el estado compartido y `finish` del ADR 0001. `std.test.expect_trap` requiere `std.test.TrapChild` (capacidad `.Ffi` no declarada); no se añadió FFI sin ADR. El límite de 4 lecturas se comprueba en el test de marcadores.
