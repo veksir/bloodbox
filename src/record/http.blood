@@ -1,0 +1,22 @@
+namespace bloodbox.record
+
+pub layer HttpClient.Recording(move log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        std.sync.Shared.with_mutex(log) { mut entries => entries.push(req.url.clone()) }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+pub layer HttpExchange.Recording(move log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): http.Exchange needs { http.Exchange } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut b)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let path: str = std.text.from_utf8_slice(req.path()) ?? ""
+        std.sync.Shared.with_mutex(log) { mut entries => entries.push(path) }
+        http.Exchange.handle(meta, mut req, body)
+    }
+    ..
+}

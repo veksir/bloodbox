@@ -1,0 +1,42 @@
+namespace bloodbox.record
+
+priv layer PingApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/ping", 1u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        http.Response.text(200u16, "pong")
+    }
+}
+
+test "HTTP client and exchange requests are recorded" {
+    let client_log = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer std.sync.Shared.release_mutex(move client_log)
+    let client_handle = std.sync.Shared.share(client_log)
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/orders", 200u16, "ok")
+        provide { bloodbox.record.HttpClient.Recording(move client_handle) } {
+            let response: http.ClientResponse = http.Client.get("https://example.test/orders")?
+            assert response.status == 200u16
+            assert response.text()? == "ok"
+        }
+    }
+    std.sync.Shared.with_mutex(client_log) { mut entries =>
+        assert entries.len() == 1u64
+        assert entries[0u64] == "https://example.test/orders"
+    }
+    let server_log = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer std.sync.Shared.release_mutex(move server_log)
+    let server_handle = std.sync.Shared.share(server_log)
+    provide { PingApp, http.Exchange.FromApp, bloodbox.record.HttpExchange.Recording(move server_handle) } {
+        let response: http.TestRes = http.call_exchange(http.TestReq.get("/ping"))
+        assert response.status == 200u16
+        assert response.body_text()? == "pong"
+    }
+    std.sync.Shared.with_mutex(server_log) { mut entries =>
+        assert entries.len() == 1u64
+        assert entries[0u64] == "/ping"
+    }
+}

@@ -70,10 +70,27 @@
   - `src/record/clock.blood` graba explícitamente `now`, `wall`, `zone_offset` (valor e `IoError`) y `sleep`, sin `..`.
   - `src/replay/clock.blood` implementa explícitamente las cuatro operaciones sin `needs` ni `..`, con estado `Shared<Mutex<ClockTape>>`, primera divergencia, marcadores, límite de lecturas y `finish`.
   - Tests: `src/record/clock_tests.blood` conserva y amplía la grabación/reproducción; `src/replay/clock_tests.blood` cubre `wall`, `zone_offset` con valor y error, `sleep` sin espera, `now`, orden/mezcla, lectura extra, operación distinta, evento sobrante, primera divergencia y límite de 4 lecturas marcadoras.
-- **Pendientes:** fusionar el PR de esta rama; T0.3 (H2: interceptar HTTP saliente y entrante) en `spike/t0-3-http` (commit local `677d25b`), sin publicar.
+- **Pendientes:** fusionada en `main` mediante PR #5 (`a891238`); T0.3 (H2: interceptar HTTP saliente y entrante) en `spike/t0-3-http`.
 - **Comandos ejecutados:**
   - `blood test` → `ok listed=0 picked=7 executed=6 passed=7 failed=0 skipped=0 refused=0 cached=1`.
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
   - Pruebas de sondeo: capa con `fails { Divergence }` → `rejected type_mismatch`; `fails` en capa → `rejected unhandled_failure`; prueba previa de `sleep_in_test`/`unwired_export` eliminada al marcar helpers `priv fn` y centralizar la llamada de `sleep` en tests.
 - **Incidencias:** Blood no permite ampliar `fails` en las operaciones del reloj; se resolvió con el estado compartido y `finish` del ADR 0001. `std.test.expect_trap` requiere `std.test.TrapChild` (capacidad `.Ffi` no declarada); no se añadió FFI sin ADR. El límite de 4 lecturas se comprueba en el test de marcadores.
+## T0.3 — H2: interceptar HTTP saliente y entrante
+
+- **Tarea:** T0.3 H2: validar que una petición HTTP saliente y una entrante se pueden interceptar con capas.
+- **Rama:** `spike/t0-3-http`.
+- **Resultado:** completada.
+  - Añadida la dependencia oficial `http` (`source: .Blood`) con `caps` y `grants` requeridos por `blood pkg add --dry-run`; `package.lock` fija `http` y sus dependencias (`html`, `schedule`, `tls`, `tls.io`).
+  - Añadida la capa `bloodbox.record.HttpClient.Recording` en `src/record/http.blood`: registra la URL de cada `http.Client.open` y delega el resto de operaciones con `..`.
+  - Añadida la capa `bloodbox.record.HttpExchange.Recording` en `src/record/http.blood`: registra la ruta de cada `http.Exchange.handle` y delega `routes` y el resto de operaciones con `..`.
+  - Añadido el test de integración en `src/record/http_tests.blood`: intercepta un `GET https://example.test/orders` saliente sobre `http.Client.Stub` y un `GET /ping` entrante sobre `PingApp` + `http.Exchange.FromApp` mediante `http.call_exchange`; comprueba respuestas y registros sin red real.
+  - Rebasada sobre `main` (`a891238`) con la corrección del reloj de T0.2.
+- **Pendientes:** fusionar el PR de esta rama; T0.4 (H3: interceptar una consulta SQLite).
+- **Comandos ejecutados:**
+  - `blood pkg lock` → `pkg: 5 verified dependencies`.
+  - `blood test` → `ok listed=0 picked=8 executed=7 passed=8 failed=0 skipped=0 refused=0 cached=1`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** ninguna; H2 confirmada con capas envolventes sobre `http.Client` y `http.Exchange`.
