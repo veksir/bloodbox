@@ -1,8 +1,22 @@
 namespace bloodbox.record
 
+priv fn call_sleep(d: std.time.Duration) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(d)
+}
+
+priv fn new_tape() -> bloodbox.core.ClockTape {
+    bloodbox.core.ClockTape {
+        events: Vec.new<bloodbox.core.ClockEvent>(),
+        next: 0u64,
+        divergence: .None,
+        reads_after_divergence: 0u64,
+    }
+}
+
 test "clock readings are recorded and replayed in order" {
-    let log = std.sync.Shared.new_mutex(Vec.new<u64>())
-    let recorder = std.sync.Shared.share(log)
+    let tape = std.sync.Shared.new_mutex(new_tape())
+    defer std.sync.Shared.release_mutex(move tape)
+    let recorder = std.sync.Shared.share(tape)
     provide { std.sys.Clock.Test, bloodbox.record.Clock.Recording(move recorder) } {
         std.sys.Clock.Test.set_step(std.time.nanos(0))
         std.sys.Clock.Test.advance(std.time.nanos(5))
@@ -12,12 +26,17 @@ test "clock readings are recorded and replayed in order" {
         std.time.sleep(std.time.nanos(3))
         assert std.sys.Clock.now() == 15
     }
-    let replayer = std.sync.Shared.share(log)
-    provide { std.sys.Clock.Fixed, bloodbox.replay.Clock.Replay(move replayer) } {
+    let replayer = std.sync.Shared.share(tape)
+    provide { bloodbox.replay.Clock.Replay(move replayer) } {
         assert std.sys.Clock.now() == 5
         assert std.sys.Clock.now() == 12
+        call_sleep(std.time.nanos(3))
         assert std.sys.Clock.now() == 15
     }
-    std.sync.Shared.with_mutex(log) { mut entries => assert entries.len() == 0 }
-    std.sync.Shared.release_mutex(move log)
+    std.sync.Shared.with_mutex(tape) { mut state =>
+        assert state.events.len() == 4u64
+        assert state.next == 4u64
+        assert state.divergence == .None
+        assert state.reads_after_divergence == 0u64
+    }
 }
