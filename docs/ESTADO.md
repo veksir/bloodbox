@@ -87,10 +87,29 @@
   - Añadida la capa `bloodbox.record.HttpExchange.Recording` en `src/record/http.blood`: registra la ruta de cada `http.Exchange.handle` y delega `routes` y el resto de operaciones con `..`.
   - Añadido el test de integración en `src/record/http_tests.blood`: intercepta un `GET https://example.test/orders` saliente sobre `http.Client.Stub` y un `GET /ping` entrante sobre `PingApp` + `http.Exchange.FromApp` mediante `http.call_exchange`; comprueba respuestas y registros sin red real.
   - Rebasada sobre `main` (`a891238`) con la corrección del reloj de T0.2.
-- **Pendientes:** fusionar el PR de esta rama; T0.4 (H3: interceptar una consulta SQLite).
+- **Pendientes:** fusionada en `main` mediante PR #6 (`7f8178f`); T0.4 (H3: interceptar una consulta SQLite) en `spike/t0-4-sql`.
 - **Comandos ejecutados:**
   - `blood pkg lock` → `pkg: 5 verified dependencies`.
   - `blood test` → `ok listed=0 picked=8 executed=7 passed=8 failed=0 skipped=0 refused=0 cached=1`.
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** ninguna; H2 confirmada con capas envolventes sobre `http.Client` y `http.Exchange`.
+
+## T0.4 — H3: interceptar una consulta SQLite
+
+- **Tarea:** T0.4 H3: validar que una consulta SQLite se puede interceptar con una capa envolvente.
+- **Rama:** `spike/t0-4-sql`.
+- **Resultado:** completada.
+  - Añadidas las dependencias oficiales `sql` (`caps: [.Clock]`) y `sql.sqlite` (`caps: [.Clock, .Fs, .Random, .Stdio]`) y el `grant` de `sql.sqlite` a `bsqlite`; `package.lock` actualizado.
+  - Añadida la capa `bloodbox.record.SqlDb.Recording` en `src/record/sql.blood`: `move log: std.sync.Shared<std.sync.Mutex<Vec<str>>>`, implementa explícitamente las operaciones públicas de `sql.Db` reenviando al `sql.Db` interno; registra el SQL de `run` y de cada operación de `run_batch`.
+  - Añadido el test de integración en `src/record/sql_tests.blood`: sobre `sql.sqlite.Memory` (con `std.sys.Clock.Fixed` y `std.sys.Random.Fixed`) crea la tabla `orders`, inserta con `sql.exec`, consulta con `sql.scalar` y comprueba que el log contiene el INSERT y el SELECT en orden.
+  - `handle` de `Shared` se crea dentro del `provide { sql.sqlite.Memory }` (después de construir la capa fallible) y se mueve a `Recording`; `log` se libera con `defer`.
+- **Pendientes:** fusionar el PR de esta rama; T0.5 (H4: controlar el orden de dos tareas); T0.6 (ADR con resultados de H1-H4).
+- **Comandos ejecutados:**
+  - `blood check src/record/sql.blood` → `ok: check`.
+  - `blood pkg lock` → `pkg: 8 verified dependencies`.
+  - `blood test --dev -k "SQLite queries and statements are recorded"` → `ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0`.
+  - `blood test` → `ok listed=0 picked=9 executed=8 passed=9 failed=0 skipped=0 refused=0 cached=1`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** `[access] rejected linear_not_consumed: linear value `handle` must be consumed before scope exit` cuando `Shared.share(log)` se hacía antes de un `provide` con una capa fallible (`sql.sqlite.Memory`); se resolvió creando el `handle` dentro del `provide` de `Memory` y moviéndolo a `Recording` en el `provide` interno. `blood check src/record/sql_tests.blood` se colgó >120 s; `blood test` con `--dev` y luego normal funcionó. La capa `sql` directa no puede llevar `grant` desde `sql.sqlite` (`pkg: `sql` exceeds its package.blood edge`); se dejó solo el grant existente a `bsqlite`.

@@ -1,0 +1,43 @@
+namespace bloodbox.record
+
+pub layer SqlDb.Recording(move log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): sql.Db needs { sql.Db } {
+    fn dialect() -> sql.Dialect {
+        sql.Db.dialect()
+    }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        std.sync.Shared.with_mutex(log) { mut entries => entries.push(s.clone()) }
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        for i in 0u64..ops.len() {
+            std.sync.Shared.with_mutex(log) { mut entries => entries.push(ops[i].sql.clone()) }
+        }
+        sql.Db.run_batch(tx, ops)?
+    }
+
+    fn exec_script(s: str) fails { sql.Error } {
+        sql.Db.exec_script(s)?
+    }
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        sql.Db.begin(mode)?
+    }
+
+    fn commit(tx_id: u64) fails { sql.Error } {
+        sql.Db.commit(tx_id)?
+    }
+
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        sql.Db.rollback(tx_id)?
+    }
+
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        sql.Db.run_savepoint(tx_id, op, seq)?
+    }
+
+    fn begin_with_foreign_keys(mode: sql.ForeignKeysMode) -> (u64, sql.ForeignKeysMode) fails { sql.Error } {
+        sql.Db.begin_with_foreign_keys(mode)?
+    }
+}
