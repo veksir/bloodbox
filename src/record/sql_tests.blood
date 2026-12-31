@@ -1,0 +1,23 @@
+namespace bloodbox.record
+
+test "SQLite queries and statements are recorded" {
+    let log = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer std.sync.Shared.release_mutex(move log)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        provide { sql.sqlite.Memory } {
+            let handle = std.sync.Shared.share(log)
+            provide { bloodbox.record.SqlDb.Recording(move handle) } {
+                sql.exec_script("CREATE TABLE orders(id TEXT PRIMARY KEY, paid INTEGER NOT NULL)")?
+                let inserted: i64 = sql.exec("INSERT INTO orders(id, paid) VALUES(?, ?)", [sql.text("A1"), sql.bool(false)])?
+                assert inserted == 1i64
+                let count: i64 = sql.scalar("SELECT COUNT(*) FROM orders WHERE id = ?", [sql.text("A1")])?
+                assert count == 1i64
+            }
+        }
+    }
+    std.sync.Shared.with_mutex(log) { mut entries =>
+        assert entries.len() == 2u64
+        assert entries[0u64] == "INSERT INTO orders(id, paid) VALUES(?, ?)"
+        assert entries[1u64] == "SELECT COUNT(*) FROM orders WHERE id = ?"
+    }
+}
