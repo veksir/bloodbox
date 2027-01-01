@@ -112,7 +112,7 @@ Después, un evento por línea:
 
 - `seq`: orden global, sin huecos al grabar.
 - `req`: petición a la que pertenece.
-- `kind`: `http.in`, `http.out`, `clock.now`, `sql.query`, `sql.exec`.
+- `kind`: `http.in`, `http.out`, `clock.now`, `clock.wall`, `clock.zone_offset`, `clock.sleep`, `sql.query`, `sql.exec`.
 - `err`: error tipado; los fallos también se graban.
 - Un cambio incompatible sube `v`. Una versión desconocida se rechaza.
 
@@ -260,7 +260,7 @@ Reglas: todo bug corregido lleva primero un test que falla. Los tests no usan re
 **Salida:** H1 y H2 funcionan. Si no, se rediseña o se abandona.
 
 ### Fase 1: grabar y reproducir
-- [ ] T1.1 Tipos y cinta. T1.2 Capa de reloj. T1.3 HTTP. T1.4 Divergencias. T1.5 `inspect` y `replay`.
+- [x] T1.1 Tipos y cinta. [x] T1.2 Capa de reloj. [ ] T1.3 HTTP. [ ] T1.4 Divergencias. [ ] T1.5 `inspect` y `replay`.
 
 **Salida:** una petición se reproduce sin red. Tag `v0.0.1`.
 

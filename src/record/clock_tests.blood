@@ -6,7 +6,17 @@ priv fn call_sleep(d: std.time.Duration) needs { std.sys.Clock } {
 
 priv fn new_tape() -> bloodbox.core.ClockTape {
     bloodbox.core.ClockTape {
-        events: Vec.new<bloodbox.core.ClockEvent>(),
+        tape: bloodbox.core.Tape {
+            header: bloodbox.core.TapeHeader {
+                version: 1u64,
+                id: "tape-001",
+                app: "demo-shop",
+                blood: "0.0.27",
+                commit: "abc123",
+                complete: true,
+            },
+            events: Vec.new<bloodbox.core.TapeEvent>(),
+        },
         next: 0u64,
         divergence: .None,
         reads_after_divergence: 0u64,
@@ -17,7 +27,7 @@ test "clock readings are recorded and replayed in order" {
     let tape = std.sync.Shared.new_mutex(new_tape())
     defer std.sync.Shared.release_mutex(move tape)
     let recorder = std.sync.Shared.share(tape)
-    provide { std.sys.Clock.Test, bloodbox.record.Clock.Recording(move recorder) } {
+    provide { std.sys.Clock.Test, bloodbox.record.Clock.Recording(move recorder, "r1", .None) } {
         std.sys.Clock.Test.set_step(std.time.nanos(0))
         std.sys.Clock.Test.advance(std.time.nanos(5))
         assert std.sys.Clock.now() == 5
@@ -34,7 +44,7 @@ test "clock readings are recorded and replayed in order" {
         assert std.sys.Clock.now() == 15
     }
     std.sync.Shared.with_mutex(tape) { mut state =>
-        assert state.events.len() == 4u64
+        assert state.tape.events.len() == 4u64
         assert state.next == 4u64
         assert state.divergence == .None
         assert state.reads_after_divergence == 0u64

@@ -15,16 +15,8 @@ pub struct Divergence {
     pub obtained: Option<ClockOp>,
 }
 
-pub enum ClockEvent {
-    Now { value: u64 },
-    Wall { value: i64 },
-    ZoneOffset { at_ns: i64, value: i64 },
-    ZoneOffsetFailed { at_ns: i64, error: std.sys.IoError },
-    Sleep { duration_ns: i64 },
-}
-
 pub struct ClockTape {
-    pub events: Vec<ClockEvent>,
+    pub tape: Tape,
     pub next: u64,
     pub divergence: Option<Divergence>,
     pub reads_after_divergence: u64,
