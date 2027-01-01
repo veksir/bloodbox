@@ -1,0 +1,119 @@
+namespace bloodbox.replay
+
+priv fn push_event(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>, value: str) {
+    std.sync.Shared.with_mutex(log) { mut entries =>
+        entries.push(value.clone())
+    }
+}
+
+priv fn nap(ns: u64) {
+    std.tasks.fiber_sleep(ns)
+}
+
+// Sleep offsets pick the interleaving: a1, b1, a2, b2, a3 on the virtual clock.
+priv fn interleave_alternating(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>) needs { std.tasks.Tasks } {
+    scope {
+        let a = fork {
+            let h = std.sync.Shared.share(log)
+            defer std.sync.Shared.release_mutex(move h)
+            push_event(h, "a1")
+            nap(10u64)
+            push_event(h, "a2")
+            nap(10u64)
+            push_event(h, "a3")
+        }
+        let b = fork {
+            let h = std.sync.Shared.share(log)
+            defer std.sync.Shared.release_mutex(move h)
+            nap(5u64)
+            push_event(h, "b1")
+            nap(10u64)
+            push_event(h, "b2")
+        }
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+    }
+}
+
+// The opposite offsets run b to completion before a: b1, b2, b3, a1, a2.
+priv fn interleave_serial(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>) needs { std.tasks.Tasks } {
+    scope {
+        let a = fork {
+            let h = std.sync.Shared.share(log)
+            defer std.sync.Shared.release_mutex(move h)
+            nap(20u64)
+            push_event(h, "a1")
+            nap(10u64)
+            push_event(h, "a2")
+        }
+        let b = fork {
+            let h = std.sync.Shared.share(log)
+            defer std.sync.Shared.release_mutex(move h)
+            push_event(h, "b1")
+            nap(5u64)
+            push_event(h, "b2")
+            nap(10u64)
+            push_event(h, "b3")
+        }
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+    }
+}
+
+priv fn snapshot(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(log) { mut entries =>
+        entries.view_of().to_vec()
+    }
+}
+
+test "virtual sleeps control the interleaving of two tasks" (seed: u64) {
+    let log = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer std.sync.Shared.release_mutex(move log)
+    provide { std.tasks.Tasks.Deterministic } {
+        interleave_alternating(log)
+    }
+    let entries = snapshot(log)
+    assert entries.len() == 5u64
+    assert entries[0u64] == "a1"
+    assert entries[1u64] == "b1"
+    assert entries[2u64] == "a2"
+    assert entries[3u64] == "b2"
+    assert entries[4u64] == "a3"
+}
+
+test "virtual sleeps can force the opposite task order" (seed: u64) {
+    let log = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer std.sync.Shared.release_mutex(move log)
+    provide { std.tasks.Tasks.Deterministic } {
+        interleave_serial(log)
+    }
+    let entries = snapshot(log)
+    assert entries.len() == 5u64
+    assert entries[0u64] == "b1"
+    assert entries[1u64] == "b2"
+    assert entries[2u64] == "b3"
+    assert entries[3u64] == "a1"
+    assert entries[4u64] == "a2"
+}
+
+test "task order repeats with the same seed" (seed: u64) {
+    let log = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer std.sync.Shared.release_mutex(move log)
+    provide { std.tasks.Tasks.Deterministic } {
+        interleave_alternating(log)
+        interleave_alternating(log)
+        interleave_alternating(log)
+    }
+    let entries = snapshot(log)
+    assert entries.len() == 15u64
+    assert entries[0u64] == entries[5u64]
+    assert entries[1u64] == entries[6u64]
+    assert entries[2u64] == entries[7u64]
+    assert entries[3u64] == entries[8u64]
+    assert entries[4u64] == entries[9u64]
+    assert entries[0u64] == entries[10u64]
+    assert entries[1u64] == entries[11u64]
+    assert entries[2u64] == entries[12u64]
+    assert entries[3u64] == entries[13u64]
+    assert entries[4u64] == entries[14u64]
+}

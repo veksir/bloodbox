@@ -113,3 +113,23 @@
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** `[access] rejected linear_not_consumed: linear value `handle` must be consumed before scope exit` cuando `Shared.share(log)` se hacía antes de un `provide` con una capa fallible (`sql.sqlite.Memory`); se resolvió creando el `handle` dentro del `provide` de `Memory` y moviéndolo a `Recording` en el `provide` interno. `blood check src/record/sql_tests.blood` se colgó >120 s; `blood test` con `--dev` y luego normal funcionó. La capa `sql` directa no puede llevar `grant` desde `sql.sqlite` (`pkg: `sql` exceeds its package.blood edge`); se dejó solo el grant existente a `bsqlite`.
+
+## T0.5 — H4: controlar el orden de dos tareas
+
+- **Tarea:** T0.5 H4: validar que el orden de dos tareas concurrentes se puede controlar con `std.tasks.Tasks.Deterministic`.
+- **Rama:** `spike/t0-5-tasks` (PR pendiente de fusión).
+- **Resultado:** completada.
+  - Añadido `src/replay/tasks_tests.blood` con tres tests con semilla (8 semillas cada uno) sobre `provide { std.tasks.Tasks.Deterministic }` y `scope`/`fork`:
+    - `virtual sleeps control the interleaving of two tasks`: dos tareas con esperas virtuales (`std.tasks.fiber_sleep`) producen el orden `a1, b1, a2, b2, a3` en las 8 semillas.
+    - `virtual sleeps can force the opposite task order`: otros tiempos virtuales fuerzan `b1, b2, b3, a1, a2` en las 8 semillas.
+    - `task order repeats with the same seed`: repetir el escenario tres veces dentro del test da la misma secuencia.
+  - Los sleeps virtuales permiten fijar el intercalado con independencia de la semilla; sin sleeps, el orden de dos `fork` depende de la semilla (con semilla 6 se observó `late` antes que `early`, con semilla por defecto `early` antes que `late`).
+  - Los tests usan `std.tasks.fiber_sleep` (infalible); `std.tasks.sleep` dentro de `fork` obliga a capturar `Cancelled` y dispara `empty_catch_swallow`.
+  - El snapshot del log se copia fuera de `with_mutex` con un helper para evitar `conditional_assert` en asserts dentro de closures.
+- **Pendientes:** fusionar el PR de esta rama; T0.6 (ADR con resultados de H1-H4).
+- **Comandos ejecutados:**
+  - `blood test` → `ok listed=0 picked=12 executed=11 passed=12 failed=0 skipped=0 refused=0 cached=1` (los tres tests nuevos corren en `vm` con `cases=8`).
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+  - `blood test --engine native` en un spike temporal → `refused ... the test runs VM fibers (Tasks.Deterministic or SimClock) ... use --engine vm`; el motor por defecto ejecuta los tests en `vm`.
+- **Incidencias:** ninguna en el repo; en el spike temporal se comprobaron el rechazo de `--engine native` para estos tests y la dependencia del orden sin sleeps respecto a la semilla.
