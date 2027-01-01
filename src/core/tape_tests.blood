@@ -1,0 +1,219 @@
+namespace bloodbox.core
+
+priv fn json(text: str) -> std.json.Value {
+    std.json.Value.parse(text) ?? std.json.Value.Null
+}
+
+priv fn sample_header(version: u64) -> TapeHeader {
+    TapeHeader {
+        version: version,
+        id: "tape-001",
+        app: "demo-shop",
+        blood: "0.0.27",
+        commit: "abc123",
+        complete: true,
+    }
+}
+
+priv fn event(
+    seq: u64,
+    parent: Option<u64>,
+    kind: EventKind,
+    op: str,
+    input: std.json.Value,
+    output: std.json.Value,
+    error: std.json.Value,
+) -> TapeEvent {
+    TapeEvent {
+        seq: seq,
+        req: "r1",
+        parent: parent,
+        kind: kind,
+        op: op.clone(),
+        input: input.clone(),
+        output: output.clone(),
+        error: error.clone(),
+    }
+}
+
+priv fn tape_with_seqs(seqs: [u64]) -> Tape {
+    let events = Vec.new<TapeEvent>()
+    for i in 0u64..seqs.len() {
+        events.push(event(
+            seqs[i],
+            .None,
+            .ClockNow,
+            "now",
+            std.json.Value.Null,
+            json("1"),
+            std.json.Value.Null,
+        ))
+    }
+    Tape {
+        header: sample_header(1u64),
+        events: events,
+    }
+}
+
+priv fn decode_failure(text: str) -> Option<TapeError> {
+    try {
+        let _ = decode_tape(text)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+test "a tape round-trips through JSON Lines" {
+    let logical = Tape {
+        header: sample_header(1u64),
+        events: [
+            event(
+                1u64,
+                .None,
+                .HttpIn,
+                "POST /pay",
+                json("{\"order\":\"A1\"}"),
+                std.json.Value.Null,
+                std.json.Value.Null,
+            ),
+            event(
+                2u64,
+                .Some(1u64),
+                .ClockNow,
+                "now",
+                std.json.Value.Null,
+                json("1000"),
+                std.json.Value.Null,
+            ),
+            event(
+                3u64,
+                .Some(1u64),
+                .SqlQuery,
+                "SELECT paid FROM orders WHERE id=?",
+                json("[\"A1\"]"),
+                json("[{\"paid\":false}]"),
+                std.json.Value.Null,
+            ),
+        ].to_vec(),
+    }
+    let encoded = encode_tape(logical)
+    assert encoded.ends_with("\n")
+    let lines = encoded.lines()
+    assert lines.len() == 4u64
+    assert lines[0u64] == "{\"v\":1,\"id\":\"tape-001\",\"app\":\"demo-shop\",\"blood\":\"0.0.27\",\"commit\":\"abc123\",\"complete\":true}"
+    assert lines[1u64] == "{\"seq\":1,\"req\":\"r1\",\"parent\":null,\"kind\":\"http.in\",\"op\":\"POST /pay\",\"in\":{\"order\":\"A1\"},\"out\":null,\"err\":null}"
+    assert lines[2u64] == "{\"seq\":2,\"req\":\"r1\",\"parent\":1,\"kind\":\"clock.now\",\"op\":\"now\",\"in\":null,\"out\":1000,\"err\":null}"
+    assert lines[3u64] == "{\"seq\":3,\"req\":\"r1\",\"parent\":1,\"kind\":\"sql.query\",\"op\":\"SELECT paid FROM orders WHERE id=?\",\"in\":[\"A1\"],\"out\":[{\"paid\":false}],\"err\":null}"
+    let decoded = decode_tape(encoded)?
+    assert decoded.header == logical.header
+    assert decoded.events.len() == 3u64
+    assert decoded.events[0u64] == logical.events[0u64]
+    assert decoded.events[1u64] == logical.events[1u64]
+    assert decoded.events[2u64] == logical.events[2u64]
+}
+
+test "a header-only tape decodes with no events" {
+    let header = sample_header(1u64)
+    let text = "${encode_header(header)}\n"
+    let decoded = decode_tape(text)?
+    assert decoded.header == header
+    assert decoded.events.len() == 0u64
+}
+
+test "an unknown tape version is rejected" {
+    let text = encode_header(sample_header(2u64))
+    match decode_failure(text) {
+        .Some(.UnsupportedVersion { version }) => assert version == 2u64,
+        _ => assert false,
+    }
+}
+
+test "sequence gaps and duplicates are rejected" {
+    match decode_failure(encode_tape(tape_with_seqs([2u64]))) {
+        .Some(.WrongSequence { line, expected, got }) => {
+            assert line == 2u64
+            assert expected == 1u64
+            assert got == 2u64
+        },
+        _ => assert false,
+    }
+    match decode_failure(encode_tape(tape_with_seqs([1u64, 3u64]))) {
+        .Some(.WrongSequence { line, expected, got }) => {
+            assert line == 3u64
+            assert expected == 2u64
+            assert got == 3u64
+        },
+        _ => assert false,
+    }
+    match decode_failure(encode_tape(tape_with_seqs([1u64, 1u64]))) {
+        .Some(.WrongSequence { line, expected, got }) => {
+            assert line == 3u64
+            assert expected == 2u64
+            assert got == 1u64
+        },
+        _ => assert false,
+    }
+}
+
+test "empty and malformed tapes are rejected" {
+    match decode_failure("") {
+        .Some(.Empty) => (),
+        _ => assert false,
+    }
+    match decode_failure("not json") {
+        .Some(.BadJson { line, .. }) => assert line == 1u64,
+        _ => assert false,
+    }
+    let header = encode_header(sample_header(1u64))
+    let missing_fields = "${header}\n{}\n"
+    match decode_failure(missing_fields) {
+        .Some(.BadJson { line, .. }) => assert line == 2u64,
+        _ => assert false,
+    }
+    let unknown_kind = "${header}\n{\"seq\":1,\"req\":\"r1\",\"parent\":null,\"kind\":\"clock.tick\",\"op\":\"tick\",\"in\":null,\"out\":null,\"err\":null}\n"
+    match decode_failure(unknown_kind) {
+        .Some(.BadJson { line, .. }) => assert line == 2u64,
+        _ => assert false,
+    }
+    let extra_blank_line = "${header}\n\n"
+    match decode_failure(extra_blank_line) {
+        .Some(.BadJson { line, .. }) => assert line == 2u64,
+        _ => assert false,
+    }
+}
+
+test "all event kinds use their wire names" {
+    let kinds = [
+        EventKind.HttpIn,
+        EventKind.HttpOut,
+        EventKind.ClockNow,
+        EventKind.SqlQuery,
+        EventKind.SqlExec,
+    ].to_vec()
+    let names = ["http.in", "http.out", "clock.now", "sql.query", "sql.exec"].to_vec()
+    let events = Vec.new<TapeEvent>()
+    for i in 0u64..kinds.len() {
+        events.push(event(
+            i + 1u64,
+            .None,
+            kinds[i],
+            "op",
+            std.json.Value.Null,
+            std.json.Value.Null,
+            std.json.Value.Null,
+        ))
+    }
+    let encoded = encode_tape(Tape {
+        header: sample_header(1u64),
+        events: events,
+    })
+    for i in 0u64..names.len() {
+        assert encoded.contains("\"kind\":\"${names[i]}\"")
+    }
+    let decoded = decode_tape(encoded)?
+    assert decoded.events.len() == kinds.len()
+    for i in 0u64..kinds.len() {
+        assert decoded.events[i].kind == kinds[i]
+    }
+}

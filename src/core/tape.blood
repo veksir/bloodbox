@@ -1,0 +1,109 @@
+namespace bloodbox.core
+
+pub const TAPE_VERSION: u64 = 1u64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum EventKind {
+    @std.Json(rename: "http.in") HttpIn,
+    @std.Json(rename: "http.out") HttpOut,
+    @std.Json(rename: "clock.now") ClockNow,
+    @std.Json(rename: "sql.query") SqlQuery,
+    @std.Json(rename: "sql.exec") SqlExec,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TapeHeader {
+    @std.Json(rename: "v") pub version: u64,
+    pub id: str,
+    pub app: str,
+    pub blood: str,
+    pub commit: str,
+    pub complete: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TapeEvent {
+    pub seq: u64,
+    pub req: str,
+    pub parent: Option<u64>,
+    pub kind: EventKind,
+    pub op: str,
+    @std.Json(rename: "in") pub input: std.json.Value,
+    @std.Json(rename: "out") pub output: std.json.Value,
+    @std.Json(rename: "err") pub error: std.json.Value,
+}
+
+@derive(Eq, Show)
+pub struct Tape {
+    pub header: TapeHeader,
+    pub events: Vec<TapeEvent>,
+}
+
+@derive(Eq, Show)
+pub enum TapeError {
+    Empty,
+    UnsupportedVersion { version: u64 },
+    BadJson { line: u64, cause: std.json.Bad },
+    WrongSequence { line: u64, expected: u64, got: u64 },
+}
+
+priv fn encode_header(header: TapeHeader) -> str {
+    std.json.encode(header)
+}
+
+priv fn encode_event(event: TapeEvent) -> str {
+    std.json.encode(event)
+}
+
+priv fn encode_tape(tape: Tape) -> str {
+    let lines = Vec.with_capacity<str>(tape.events.len() + 1u64)
+    lines.push(encode_header(tape.header))
+    for i in 0u64..tape.events.len() {
+        lines.push(encode_event(tape.events[i]))
+    }
+    let body = std.text.join(lines, "\n")
+    "${body}\n"
+}
+
+priv fn decode_header(line: str) -> TapeHeader fails { TapeError } {
+    let header: TapeHeader = try {
+        std.json.decode<TapeHeader>(line)?
+    } catch {
+        cause => fail TapeError.BadJson { line: 1u64, cause: cause }
+    }
+    if header.version != TAPE_VERSION {
+        fail TapeError.UnsupportedVersion { version: header.version }
+    }
+    header
+}
+
+priv fn decode_tape(text: str) -> Tape fails { TapeError } {
+    let lines = text.lines()
+    if lines.len() == 0u64 {
+        fail TapeError.Empty
+    }
+    let header = decode_header(lines[0u64])?
+    let events = Vec.with_capacity<TapeEvent>(lines.len() - 1u64)
+    let expected_seq = 1u64
+    for i in 1u64..lines.len() {
+        let line_no = i + 1u64
+        let event: TapeEvent = try {
+            std.json.decode<TapeEvent>(lines[i])?
+        } catch {
+            cause => fail TapeError.BadJson { line: line_no, cause: cause }
+        }
+        if event.seq != expected_seq {
+            fail TapeError.WrongSequence {
+                line: line_no,
+                expected: expected_seq,
+                got: event.seq,
+            }
+        }
+        events.push(event)
+        expected_seq += 1u64
+    }
+    Tape {
+        header: header,
+        events: events,
+    }
+}

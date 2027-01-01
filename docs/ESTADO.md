@@ -149,3 +149,20 @@
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** ninguna.
+
+## T1.1 — Tipos y cinta
+
+- **Tarea:** T1.1 Tipos y cinta (formato JSON Lines de la sección 5.1).
+- **Rama:** `feat/t1-1-tape` (apilada sobre `docs/t0-6-adr`, sin publicar).
+- **Resultado:** completada.
+  - Añadido `src/core/tape.blood`: `TAPE_VERSION = 1`, `EventKind` (`http.in`, `http.out`, `clock.now`, `sql.query`, `sql.exec`), `TapeHeader`, `TapeEvent`, `Tape`, `TapeError` y codificación/decodificación JSON Lines.
+  - `decode_tape` valida la cabecera primero, rechaza versiones distintas de 1, JSON mal formado (con número de línea y `std.json.Bad`), líneas vacías, eventos con `kind` desconocido y `seq` no contiguo empezando en 1 (huecos, duplicados o fuera de orden).
+  - `in`, `out` y `err` se representan con `std.json.Value` para conservar cualquier JSON estructurado (incluidos `null`, objetos y arrays) y su orden de claves; los errores tipados de cada servicio se serializarán en tareas posteriores.
+  - Añadido `src/core/tape_tests.blood` con 6 tests: ida y vuelta y formato exacto de los ejemplos de la sección 5.1, cinta solo con cabecera, versión desconocida, huecos/duplicados/fuera de orden de `seq`, cinta vacía o corrupta (JSON inválido, campos ausentes, `kind` desconocido, línea en blanco) y nombres de cable de todos los `EventKind`.
+  - Las funciones de codificación/decodificación quedan `priv` en `bloodbox.core` hasta que una capa de producción las use (`unwired_export`); los tipos y `TAPE_VERSION` son `pub`.
+- **Pendientes:** T1.2 (capa de reloj); publicar `docs/t0-6-adr` y `feat/t1-1-tape`.
+- **Comandos ejecutados:**
+  - `blood test` → `ok listed=0 picked=18 executed=11 passed=18 failed=0 skipped=0 refused=0 cached=7`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** `blood lint` avisó `unwired_export` de `encode_tape`/`decode_tape` y después de `encode_header`/`encode_event`; se resolvió dejando las funciones `priv` hasta que se conecten a una ruta de producción. Los tests de `bloodbox.core` acceden a ellas por estar en el mismo namespace.
