@@ -133,3 +133,19 @@
   - `blood lint` → `ok: 0 lint findings`.
   - `blood test --engine native` en un spike temporal → `refused ... the test runs VM fibers (Tasks.Deterministic or SimClock) ... use --engine vm`; el motor por defecto ejecuta los tests en `vm`.
 - **Incidencias:** ninguna en el repo; en el spike temporal se comprobaron el rechazo de `--engine native` para estos tests y la dependencia del orden sin sleeps respecto a la semilla.
+
+## T0.6 — ADR con resultados de H1–H4
+
+- **Tarea:** T0.6 ADR con resultados de la validación de H1–H4.
+- **Rama:** `docs/t0-6-adr` (commit local, pendiente de publicar).
+- **Resultado:** completada.
+  - Añadido `docs/adr/0002-validacion-fase-0.md`: H1–H4 confirmadas con sus evidencias (tests y módulos), decisión de continuar con capas sobre servicios estándar, alternativas descartadas, consecuencias y deuda técnica por resolver en fases posteriores.
+  - Fase 0 marcada como completada en `docs/PROYECTO.md` (T0.1–T0.6).
+  - H1 y H2 cumplen la puerta de salida; el proyecto pasa a la Fase 1.
+- **Pendientes:** publicar la rama `docs/t0-6-adr`; T1.1 (tipos y cinta).
+- **Comandos ejecutados:**
+  - `git switch -c docs/t0-6-adr` → rama creada.
+  - `blood test` → `ok listed=0 picked=12 executed=11 passed=12 failed=0 skipped=0 refused=0 cached=1`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** ninguna.

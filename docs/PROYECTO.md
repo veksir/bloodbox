@@ -250,12 +250,12 @@ Reglas: todo bug corregido lleva primero un test que falla. Los tests no usan re
 ## 11. Plan por fases
 
 ### Fase 0: validación (puerta de salida o parada)
-- [ ] T0.1 Repo, `blood new`, versión fijada con `blood toolchain use`, archivos de las secciones 13 y 14.
-- [ ] T0.2 H1: grabar y reproducir el reloj.
-- [ ] T0.3 H2: interceptar una petición HTTP saliente y una entrante.
-- [ ] T0.4 H3: interceptar una consulta SQLite.
-- [ ] T0.5 H4: controlar el orden de dos tareas.
-- [ ] T0.6 ADR con resultados.
+- [x] T0.1 Repo, `blood new`, versión fijada con `blood toolchain use`, archivos de las secciones 13 y 14.
+- [x] T0.2 H1: grabar y reproducir el reloj.
+- [x] T0.3 H2: interceptar una petición HTTP saliente y una entrante.
+- [x] T0.4 H3: interceptar una consulta SQLite.
+- [x] T0.5 H4: controlar el orden de dos tareas.
+- [x] T0.6 ADR con resultados.
 
 **Salida:** H1 y H2 funcionan. Si no, se rediseña o se abandona.
 
