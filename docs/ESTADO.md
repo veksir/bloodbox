@@ -198,3 +198,20 @@
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** `gh pr edit` falla con GraphQL Projects clásico retirado; se usó la API REST mediante `gh api`.
+
+## Proceso de publicación — descripciones detalladas
+
+- **Tarea:** mejorar la calidad de las descripciones de los PR para que se entiendan sin abrir el diff.
+- **Rama:** `docs/repo-pr-description-quality`.
+- **Resultado:** completada.
+  - `.github/pull_request_template.md` añade `Contexto y problema`, pide en `Cómo se verificó` comandos y resultado reales y deja `Impacto y limitaciones` como sección opcional.
+  - `.opencode/commands/publicar.md` exige explicar contexto/problema, qué cambia y por qué con comportamiento antes/después, impacto o limitaciones si aplica, y verificación con comandos y resultados; prohíbe descripciones vacías, solo con encabezados o limitadas a listas de archivos, y pide comprobar el cuerpo con `gh pr view --json body`.
+  - `docs/PROYECTO.md` actualiza la copia de la plantilla y la regla de descripción.
+  - Reescritas las descripciones de los PR #9, #10, #11 y #12 con contexto, problema, cambios, impacto y resultados reales.
+- **Pendientes:** T1.3 (HTTP).
+- **Comandos ejecutados:**
+  - `gh api --method PATCH repos/veksir/bloodbox/pulls/{9,10,11,12} -F body=@/tmp/prN-body.md` → descripciones detalladas actualizadas.
+  - `blood test` → `ok listed=0 picked=20 executed=13 passed=20 failed=0 skipped=0 refused=0 cached=7`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** ninguna.
