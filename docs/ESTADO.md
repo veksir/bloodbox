@@ -153,16 +153,33 @@
 ## T1.1 — Tipos y cinta
 
 - **Tarea:** T1.1 Tipos y cinta (formato JSON Lines de la sección 5.1).
-- **Rama:** `feat/t1-1-tape` (apilada sobre `docs/t0-6-adr`, sin publicar).
+- **Rama:** `feat/t1-1-tape` (fusionada en `main` mediante PR #10).
 - **Resultado:** completada.
   - Añadido `src/core/tape.blood`: `TAPE_VERSION = 1`, `EventKind` (`http.in`, `http.out`, `clock.now`, `sql.query`, `sql.exec`), `TapeHeader`, `TapeEvent`, `Tape`, `TapeError` y codificación/decodificación JSON Lines.
   - `decode_tape` valida la cabecera primero, rechaza versiones distintas de 1, JSON mal formado (con número de línea y `std.json.Bad`), líneas vacías, eventos con `kind` desconocido y `seq` no contiguo empezando en 1 (huecos, duplicados o fuera de orden).
   - `in`, `out` y `err` se representan con `std.json.Value` para conservar cualquier JSON estructurado (incluidos `null`, objetos y arrays) y su orden de claves; los errores tipados de cada servicio se serializarán en tareas posteriores.
   - Añadido `src/core/tape_tests.blood` con 6 tests: ida y vuelta y formato exacto de los ejemplos de la sección 5.1, cinta solo con cabecera, versión desconocida, huecos/duplicados/fuera de orden de `seq`, cinta vacía o corrupta (JSON inválido, campos ausentes, `kind` desconocido, línea en blanco) y nombres de cable de todos los `EventKind`.
   - Las funciones de codificación/decodificación quedan `priv` en `bloodbox.core` hasta que una capa de producción las use (`unwired_export`); los tipos y `TAPE_VERSION` son `pub`.
-- **Pendientes:** T1.2 (capa de reloj); publicar `docs/t0-6-adr` y `feat/t1-1-tape`.
+- **Pendientes:** T1.2 (capa de reloj). `docs/t0-6-adr` (PR #9) y esta rama quedaron publicadas.
 - **Comandos ejecutados:**
   - `blood test` → `ok listed=0 picked=18 executed=11 passed=18 failed=0 skipped=0 refused=0 cached=7`.
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** `blood lint` avisó `unwired_export` de `encode_tape`/`decode_tape` y después de `encode_header`/`encode_event`; se resolvió dejando las funciones `priv` hasta que se conecten a una ruta de producción. Los tests de `bloodbox.core` acceden a ellas por estar en el mismo namespace.
+
+## T1.2 — Capa de reloj sobre la cinta
+
+- **Tarea:** T1.2 Capa de reloj: grabar y reproducir las operaciones de `std.sys.Clock` dentro de la cinta JSON Lines.
+- **Rama:** `feat/t1-2-clock` (pendiente de publicar).
+- **Resultado:** completada.
+  - `EventKind` incluye `clock.now`, `clock.wall`, `clock.zone_offset` y `clock.sleep`; `ClockTape` envuelve una `Tape` completa y conserva `next`, primera divergencia y lecturas tras divergencia.
+  - `bloodbox.record.Clock.Recording` recibe `(tape, req, parent)`, añade un `TapeEvent` por lectura con `seq` consecutivo y serializa `std.sys.IoError` como objeto JSON con `kind`, `path` y `code` cuando aplica.
+  - `bloodbox.replay.Clock.Replay` consume `tape.events`, mantiene la lógica del ADR 0001 (marcadores tras divergencia, límite de 4 lecturas, `finish`) y reconstruye `std.sys.IoError` desde `err`.
+  - Adaptados `src/record/clock_tests.blood` y `src/replay/clock_tests.blood` al nuevo estado de cinta; añadidos en `src/core/clock_tape_tests.blood` los tests de ida y vuelta por `encode_tape`/`decode_tape` (incluido `IoError` con `Other { code }`) y de secuencia con `req` y `parent`.
+  - Los helpers de serialización de errores de I/O quedan `priv` dentro de `bloodbox.record` y `bloodbox.replay` para no exportar funciones sin ruta de producción (`unwired_export`).
+- **Pendientes:** T1.3 (HTTP); publicar la rama `feat/t1-2-clock`.
+- **Comandos ejecutados:**
+  - `blood test` → `ok listed=0 picked=20 executed=13 passed=20 failed=0 skipped=0 refused=0 cached=7`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** `blood lint` avisó `unwired_export` de `append_event`, `encode_io_error` y `decode_io_error` porque solo los alcanzaban capas usadas en tests; se movieron como helpers `priv` a los módulos `record`/`replay` y se eliminó `append_event` de `core`.

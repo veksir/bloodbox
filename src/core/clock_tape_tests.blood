@@ -1,0 +1,190 @@
+namespace bloodbox.core
+
+priv layer RoundTripClock: std.sys.Clock {
+    fn now() -> u64 {
+        1000u64
+    }
+
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: 123456789i64 }
+    }
+
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        if t.ns == 99i64 {
+            fail std.sys.IoError { kind: std.sys.IoKind.TimedOut, path: "zone" }
+        } else if t.ns == 199i64 {
+            fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 13i32 }, path: "disk" }
+        } else {
+            t.ns + 1i64
+        }
+    }
+
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv fn call_sleep(d: std.time.Duration) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(d)
+}
+
+priv fn clock_json(text: str) -> std.json.Value {
+    std.json.Value.parse(text) ?? std.json.Value.Null
+}
+
+priv fn new_header() -> TapeHeader {
+    TapeHeader {
+        version: 1u64,
+        id: "tape-001",
+        app: "demo-shop",
+        blood: "0.0.27",
+        commit: "abc123",
+        complete: true,
+    }
+}
+
+priv fn new_state(move tape: Tape) -> ClockTape {
+    ClockTape {
+        tape: tape,
+        next: 0u64,
+        divergence: .None,
+        reads_after_divergence: 0u64,
+    }
+}
+
+priv fn empty_tape() -> Tape {
+    Tape {
+        header: new_header(),
+        events: Vec.new<TapeEvent>(),
+    }
+}
+
+test "clock events round-trip through the JSON Lines tape" {
+    let recording = std.sync.Shared.new_mutex(new_state(move empty_tape()))
+    defer std.sync.Shared.release_mutex(move recording)
+    let recorder = std.sync.Shared.share(recording)
+    provide { RoundTripClock, bloodbox.record.Clock.Recording(move recorder, "r1", .None) } {
+        assert std.sys.Clock.now() == 1000u64
+        assert std.sys.Clock.wall().ns == 123456789i64
+        assert std.sys.Clock.zone_offset(std.time.Timestamp { ns: 10i64 })? == 11i64
+        let record_error: Option<std.sys.IoError> = try {
+            let _ = std.sys.Clock.zone_offset(std.time.Timestamp { ns: 99i64 })?
+            .None
+        } catch {
+            e => .Some(e)
+        }
+        match record_error {
+            .Some(e) => {
+                assert e.kind is .TimedOut
+                assert e.path == "zone"
+            },
+            .None => assert false,
+        }
+        let record_other: Option<std.sys.IoError> = try {
+            let _ = std.sys.Clock.zone_offset(std.time.Timestamp { ns: 199i64 })?
+            .None
+        } catch {
+            e => .Some(e)
+        }
+        match record_other {
+            .Some(e) => {
+                match e.kind {
+                    .Other { code } => assert code == 13i32,
+                    _ => assert false,
+                }
+                assert e.path == "disk"
+            },
+            .None => assert false,
+        }
+        call_sleep(std.time.Duration { ns: 7i64 })
+    }
+    let text = std.sync.Shared.with_mutex(recording) { state =>
+        encode_tape(state.tape)
+    }
+    let lines = text.lines()
+    assert lines.len() == 7u64
+    assert lines[0u64] == "{\"v\":1,\"id\":\"tape-001\",\"app\":\"demo-shop\",\"blood\":\"0.0.27\",\"commit\":\"abc123\",\"complete\":true}"
+    assert lines[1u64] == "{\"seq\":1,\"req\":\"r1\",\"parent\":null,\"kind\":\"clock.now\",\"op\":\"now\",\"in\":null,\"out\":1000,\"err\":null}"
+    assert lines[2u64] == "{\"seq\":2,\"req\":\"r1\",\"parent\":null,\"kind\":\"clock.wall\",\"op\":\"wall\",\"in\":null,\"out\":123456789,\"err\":null}"
+    assert lines[3u64] == "{\"seq\":3,\"req\":\"r1\",\"parent\":null,\"kind\":\"clock.zone_offset\",\"op\":\"zone_offset\",\"in\":10,\"out\":11,\"err\":null}"
+    assert lines[4u64] == "{\"seq\":4,\"req\":\"r1\",\"parent\":null,\"kind\":\"clock.zone_offset\",\"op\":\"zone_offset\",\"in\":99,\"out\":null,\"err\":{\"kind\":\"TimedOut\",\"path\":\"zone\"}}"
+    assert lines[5u64] == "{\"seq\":5,\"req\":\"r1\",\"parent\":null,\"kind\":\"clock.zone_offset\",\"op\":\"zone_offset\",\"in\":199,\"out\":null,\"err\":{\"kind\":\"Other\",\"code\":13,\"path\":\"disk\"}}"
+    assert lines[6u64] == "{\"seq\":6,\"req\":\"r1\",\"parent\":null,\"kind\":\"clock.sleep\",\"op\":\"sleep\",\"in\":7,\"out\":null,\"err\":null}"
+    let decoded = decode_tape(text)?
+    let replaying = std.sync.Shared.new_mutex(new_state(move decoded))
+    defer std.sync.Shared.release_mutex(move replaying)
+    let replayer = std.sync.Shared.share(replaying)
+    provide { bloodbox.replay.Clock.Replay(move replayer) } {
+        assert std.sys.Clock.now() == 1000u64
+        assert std.sys.Clock.wall().ns == 123456789i64
+        assert std.sys.Clock.zone_offset(std.time.Timestamp { ns: 10i64 })? == 11i64
+        let replay_error: Option<std.sys.IoError> = try {
+            let _ = std.sys.Clock.zone_offset(std.time.Timestamp { ns: 99i64 })?
+            .None
+        } catch {
+            e => .Some(e)
+        }
+        match replay_error {
+            .Some(e) => {
+                assert e.kind is .TimedOut
+                assert e.path == "zone"
+            },
+            .None => assert false,
+        }
+        let replay_other: Option<std.sys.IoError> = try {
+            let _ = std.sys.Clock.zone_offset(std.time.Timestamp { ns: 199i64 })?
+            .None
+        } catch {
+            e => .Some(e)
+        }
+        match replay_other {
+            .Some(e) => {
+                match e.kind {
+                    .Other { code } => assert code == 13i32,
+                    _ => assert false,
+                }
+                assert e.path == "disk"
+            },
+            .None => assert false,
+        }
+        call_sleep(std.time.Duration { ns: 7i64 })
+    }
+    std.sync.Shared.with_mutex(replaying) { state =>
+        assert state.next == 6u64
+        assert state.divergence == .None
+    }
+}
+
+test "clock events continue the tape sequence and keep req and parent" {
+    let initial = Tape {
+        header: new_header(),
+        events: [
+            TapeEvent {
+                seq: 1u64,
+                req: "r1",
+                parent: .None,
+                kind: .HttpIn,
+                op: "POST /pay",
+                input: clock_json("{\"order\":\"A1\"}"),
+                output: std.json.Value.Null,
+                error: std.json.Value.Null,
+            },
+        ].to_vec(),
+    }
+    let recording = std.sync.Shared.new_mutex(new_state(move initial))
+    defer std.sync.Shared.release_mutex(move recording)
+    let recorder = std.sync.Shared.share(recording)
+    provide { RoundTripClock, bloodbox.record.Clock.Recording(move recorder, "r1", .Some(1u64)) } {
+        assert std.sys.Clock.now() == 1000u64
+    }
+    std.sync.Shared.with_mutex(recording) { state =>
+        assert state.tape.events.len() == 2u64
+        let recorded = state.tape.events[1u64]
+        assert recorded.seq == 2u64
+        assert recorded.req == "r1"
+        assert recorded.parent == .Some(1u64)
+        assert recorded.kind == .ClockNow
+        assert recorded.op == "now"
+        assert recorded.input == std.json.Value.Null
+        assert recorded.output.as_u64() == .Some(1000u64)
+        assert recorded.error == std.json.Value.Null
+    }
+}

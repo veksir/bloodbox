@@ -188,10 +188,22 @@ test "all event kinds use their wire names" {
         EventKind.HttpIn,
         EventKind.HttpOut,
         EventKind.ClockNow,
+        EventKind.ClockWall,
+        EventKind.ClockZoneOffset,
+        EventKind.ClockSleep,
         EventKind.SqlQuery,
         EventKind.SqlExec,
     ].to_vec()
-    let names = ["http.in", "http.out", "clock.now", "sql.query", "sql.exec"].to_vec()
+    let names = [
+        "http.in",
+        "http.out",
+        "clock.now",
+        "clock.wall",
+        "clock.zone_offset",
+        "clock.sleep",
+        "sql.query",
+        "sql.exec",
+    ].to_vec()
     let events = Vec.new<TapeEvent>()
     for i in 0u64..kinds.len() {
         events.push(event(

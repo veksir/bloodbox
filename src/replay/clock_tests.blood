@@ -26,7 +26,17 @@ priv fn call_sleep(d: std.time.Duration) needs { std.sys.Clock } {
 
 priv fn new_tape() -> bloodbox.core.ClockTape {
     bloodbox.core.ClockTape {
-        events: Vec.new<bloodbox.core.ClockEvent>(),
+        tape: bloodbox.core.Tape {
+            header: bloodbox.core.TapeHeader {
+                version: 1u64,
+                id: "tape-001",
+                app: "demo-shop",
+                blood: "0.0.27",
+                commit: "abc123",
+                complete: true,
+            },
+            events: Vec.new<bloodbox.core.TapeEvent>(),
+        },
         next: 0u64,
         divergence: .None,
         reads_after_divergence: 0u64,
@@ -65,7 +75,7 @@ test "wall, zone offset values and errors, sleep and now replay in order" {
     let tape = std.sync.Shared.new_mutex(new_tape())
     defer std.sync.Shared.release_mutex(move tape)
     let recorder = std.sync.Shared.share(tape)
-    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder) } {
+    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder, "r1", .None) } {
         assert std.sys.Clock.wall().ns == 123456789i64
         assert std.sys.Clock.zone_offset(std.time.Timestamp { ns: 10i64 })? == 11i64
         let record_error: Option<std.sys.IoError> = try {
@@ -106,7 +116,7 @@ test "wall, zone offset values and errors, sleep and now replay in order" {
     }
     finish(tape)?
     std.sync.Shared.with_mutex(tape) { mut state =>
-        assert state.events.len() == 5u64
+        assert state.tape.events.len() == 5u64
         assert state.next == 5u64
         assert state.divergence == .None
     }
@@ -116,7 +126,7 @@ test "an extra clock read records the first divergence and returns the marker" {
     let tape = std.sync.Shared.new_mutex(new_tape())
     defer std.sync.Shared.release_mutex(move tape)
     let recorder = std.sync.Shared.share(tape)
-    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder) } {
+    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder, "r1", .None) } {
         assert std.sys.Clock.now() == 100u64
     }
     let replayer = std.sync.Shared.share(tape)
@@ -136,7 +146,7 @@ test "a different clock operation records expected and obtained operations" {
     let tape = std.sync.Shared.new_mutex(new_tape())
     defer std.sync.Shared.release_mutex(move tape)
     let recorder = std.sync.Shared.share(tape)
-    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder) } {
+    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder, "r1", .None) } {
         assert std.sys.Clock.wall().ns == 123456789i64
     }
     let replayer = std.sync.Shared.share(tape)
@@ -164,7 +174,7 @@ test "an unconsumed clock event fails replay at finish" {
     let tape = std.sync.Shared.new_mutex(new_tape())
     defer std.sync.Shared.release_mutex(move tape)
     let recorder = std.sync.Shared.share(tape)
-    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder) } {
+    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder, "r1", .None) } {
         assert std.sys.Clock.now() == 100u64
         assert std.sys.Clock.wall().ns == 123456789i64
     }
@@ -197,7 +207,7 @@ test "the first divergence is preserved and later calls return markers" {
     let tape = std.sync.Shared.new_mutex(new_tape())
     defer std.sync.Shared.release_mutex(move tape)
     let recorder = std.sync.Shared.share(tape)
-    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder) } {
+    provide { MixedClock, bloodbox.record.Clock.Recording(move recorder, "r1", .None) } {
         assert std.sys.Clock.now() == 100u64
     }
     let replayer = std.sync.Shared.share(tape)

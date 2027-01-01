@@ -7,6 +7,9 @@ pub enum EventKind {
     @std.Json(rename: "http.in") HttpIn,
     @std.Json(rename: "http.out") HttpOut,
     @std.Json(rename: "clock.now") ClockNow,
+    @std.Json(rename: "clock.wall") ClockWall,
+    @std.Json(rename: "clock.zone_offset") ClockZoneOffset,
+    @std.Json(rename: "clock.sleep") ClockSleep,
     @std.Json(rename: "sql.query") SqlQuery,
     @std.Json(rename: "sql.exec") SqlExec,
 }

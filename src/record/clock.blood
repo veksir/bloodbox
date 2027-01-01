@@ -1,40 +1,120 @@
 namespace bloodbox.record
 
-pub layer Clock.Recording(move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.ClockTape>>): std.sys.Clock needs { std.sys.Clock } {
+priv fn io_kind_name(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "NotFound",
+        .Denied => "Denied",
+        .Exists => "Exists",
+        .NotDir => "NotDir",
+        .IsDir => "IsDir",
+        .Invalid => "Invalid",
+        .Other { .. } => "Other",
+        .NotEmpty => "NotEmpty",
+        .TimedOut => "TimedOut",
+        .BrokenPipe => "BrokenPipe",
+        .UnexpectedEof => "UnexpectedEof",
+        .WouldBlock => "WouldBlock",
+        .NotPermitted => "NotPermitted",
+    }
+}
+
+priv fn encode_io_error(error: std.sys.IoError) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("kind", std.json.Value.Str { value: io_kind_name(error.kind) })
+    match error.kind {
+        .Other { code } => obj.push("code", std.json.Value.from_i64(code.to_i64())),
+        _ => (),
+    }
+    obj.push("path", std.json.Value.Str { value: error.path.clone() })
+    obj.finish()
+}
+
+priv fn append_clock_event(
+    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.ClockTape>>,
+    req: str,
+    parent: Option<u64>,
+    kind: bloodbox.core.EventKind,
+    op: str,
+    input: std.json.Value,
+    output: std.json.Value,
+    error: std.json.Value,
+) {
+    std.sync.Shared.with_mutex(tape) { mut state =>
+        let seq = state.tape.events.len() + 1u64
+        state.tape.events.push(bloodbox.core.TapeEvent {
+            seq: seq,
+            req: req.clone(),
+            parent: parent,
+            kind: kind,
+            op: op.clone(),
+            input: input.clone(),
+            output: output.clone(),
+            error: error.clone(),
+        })
+    }
+}
+
+pub layer Clock.Recording(
+    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.ClockTape>>,
+    move req: str,
+    move parent: Option<u64>,
+): std.sys.Clock needs { std.sys.Clock } {
     fn now() -> u64 {
         let value = std.sys.Clock.now()
-        std.sync.Shared.with_mutex(tape) { mut state =>
-            state.events.push(bloodbox.core.ClockEvent.Now(value))
-        }
+        append_clock_event(
+            tape,
+            req,
+            parent,
+            bloodbox.core.EventKind.ClockNow,
+            "now",
+            std.json.Value.Null,
+            std.json.Value.from_u64(value),
+            std.json.Value.Null,
+        )
         value
     }
 
     fn wall() -> std.time.Timestamp {
         let value = std.sys.Clock.wall()
-        std.sync.Shared.with_mutex(tape) { mut state =>
-            state.events.push(bloodbox.core.ClockEvent.Wall(value.ns))
-        }
+        append_clock_event(
+            tape,
+            req,
+            parent,
+            bloodbox.core.EventKind.ClockWall,
+            "wall",
+            std.json.Value.Null,
+            std.json.Value.from_i64(value.ns),
+            std.json.Value.Null,
+        )
         value
     }
 
     fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
         let outcome = try {
             let value = std.sys.Clock.zone_offset(t)?
-            std.sync.Shared.with_mutex(tape) { mut state =>
-                state.events.push(bloodbox.core.ClockEvent.ZoneOffset {
-                    at_ns: t.ns,
-                    value: value,
-                })
-            }
+            append_clock_event(
+                tape,
+                req,
+                parent,
+                bloodbox.core.EventKind.ClockZoneOffset,
+                "zone_offset",
+                std.json.Value.from_i64(t.ns),
+                std.json.Value.from_i64(value),
+                std.json.Value.Null,
+            )
             value
         } catch {
             e => {
-                std.sync.Shared.with_mutex(tape) { mut state =>
-                    state.events.push(bloodbox.core.ClockEvent.ZoneOffsetFailed {
-                        at_ns: t.ns,
-                        error: e.clone(),
-                    })
-                }
+                append_clock_event(
+                    tape,
+                    req,
+                    parent,
+                    bloodbox.core.EventKind.ClockZoneOffset,
+                    "zone_offset",
+                    std.json.Value.from_i64(t.ns),
+                    std.json.Value.Null,
+                    encode_io_error(e),
+                )
                 fail e
             }
         }
@@ -43,8 +123,15 @@ pub layer Clock.Recording(move tape: std.sync.Shared<std.sync.Mutex<bloodbox.cor
 
     fn sleep(d: std.time.Duration) {
         std.sys.Clock.sleep(d)
-        std.sync.Shared.with_mutex(tape) { mut state =>
-            state.events.push(bloodbox.core.ClockEvent.Sleep(d.ns))
-        }
+        append_clock_event(
+            tape,
+            req,
+            parent,
+            bloodbox.core.EventKind.ClockSleep,
+            "sleep",
+            std.json.Value.from_i64(d.ns),
+            std.json.Value.Null,
+            std.json.Value.Null,
+        )
     }
 }
