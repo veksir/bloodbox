@@ -183,3 +183,18 @@
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** `blood lint` avisó `unwired_export` de `append_event`, `encode_io_error` y `decode_io_error` porque solo los alcanzaban capas usadas en tests; se movieron como helpers `priv` a los módulos `record`/`replay` y se eliminó `append_event` de `core`.
+
+## Proceso de publicación — descripción obligatoria en los PR
+
+- **Tarea:** corregir el flujo de publicación para exigir descripción en cada PR.
+- **Rama:** `docs/repo-pr-description`.
+- **Resultado:** completada.
+  - `.opencode/commands/publicar.md` exige ahora título Conventional Commits y descripción completa con la plantilla de `.github/pull_request_template.md`; prohíbe `--fill` y el cuerpo vacío, e indica usar `--body` o `--body-file` y revisar PR existentes.
+  - Se añadieron descripciones a los PR ya fusionados #9, #10 y #11 mediante `gh api --method PATCH repos/veksir/bloodbox/pulls/<n> -F body=@...`, ya que `gh pr edit` falla por la retirada de Projects clásico en la versión instalada de `gh`.
+- **Pendientes:** T1.3 (HTTP).
+- **Comandos ejecutados:**
+  - `gh api --method PATCH repos/veksir/bloodbox/pulls/{9,10,11} -F body=@/tmp/prN-body.md` → descripciones actualizadas.
+  - `blood test` → `ok listed=0 picked=20 executed=13 passed=20 failed=0 skipped=0 refused=0 cached=7`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** `gh pr edit` falla con GraphQL Projects clásico retirado; se usó la API REST mediante `gh api`.
