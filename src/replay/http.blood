@@ -1,7 +1,5 @@
 namespace bloodbox.replay
 
-pub const MAX_CALLS_AFTER_DIVERGENCE: u64 = 4u64
-
 priv struct BodySlot {
     priv live: bool,
     priv gen: u32,
@@ -310,50 +308,25 @@ priv fn exchange_input_json(request: http.Request) -> std.json.Value {
     obj.finish()
 }
 
-priv fn record_http_divergence(
-    mut state: bloodbox.core.HttpTape,
-    event: u64,
-    expected: Option<str>,
-    obtained: Option<str>,
-) {
-    if state.divergence is .None {
-        state.divergence = .Some(bloodbox.core.HttpDivergence {
-            event: event,
-            expected: expected.clone(),
-            obtained: obtained.clone(),
-        })
-    }
-}
-
-priv fn http_diverged(mut state: bloodbox.core.HttpTape) -> bool {
-    if state.divergence is .Some(_) {
-        assert state.calls_after_divergence < MAX_CALLS_AFTER_DIVERGENCE
-        state.calls_after_divergence += 1u64
-        true
-    } else {
-        false
-    }
-}
-
 priv fn consume_event(
-    mut state: bloodbox.core.HttpTape,
+    mut state: bloodbox.core.Session,
     kind: bloodbox.core.EventKind,
     op: str,
     input: std.json.Value,
 ) -> Option<bloodbox.core.TapeEvent> {
-    if http_diverged(mut state) {
+    if diverged(mut state) {
         return .None
     }
     let index: u64 = if kind == bloodbox.core.EventKind.HttpIn {
-        state.next_in
+        state.next_http_in
     } else {
-        state.next_out
+        state.next_http_out
     }
     while index < state.tape.events.len() {
         let event: bloodbox.core.TapeEvent = state.tape.events[index].clone()
         if event.kind == kind {
             if event.op != op {
-                record_http_divergence(
+                record_divergence(
                     mut state,
                     event.seq,
                     .Some(event.op.clone()),
@@ -362,7 +335,7 @@ priv fn consume_event(
                 return .None
             }
             if event.input != input {
-                record_http_divergence(
+                record_divergence(
                     mut state,
                     event.seq,
                     .Some(std.json.Value.encode(event.input)),
@@ -371,61 +344,21 @@ priv fn consume_event(
                 return .None
             }
             if kind == bloodbox.core.EventKind.HttpIn {
-                state.next_in = index + 1u64
+                state.next_http_in = index + 1u64
             } else {
-                state.next_out = index + 1u64
+                state.next_http_out = index + 1u64
             }
             return .Some(event)
         }
         index += 1u64
     }
-    record_http_divergence(
+    record_divergence(
         mut state,
         state.tape.events.len() + 1u64,
         .None,
         .Some(op.clone()),
     )
     .None
-}
-
-priv fn finish_http(
-    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
-    kind: bloodbox.core.EventKind,
-) -> () fails { bloodbox.core.HttpDivergence } {
-    let pending: Option<bloodbox.core.HttpDivergence> = std.sync.Shared.with_mutex(tape) { mut state =>
-        if state.divergence is .Some(d) {
-            .Some(d.clone())
-        } else {
-            let start: u64 = if kind == bloodbox.core.EventKind.HttpIn {
-                state.next_in
-            } else {
-                state.next_out
-            }
-            let found: Option<bloodbox.core.HttpDivergence> = .None
-            for i in start..state.tape.events.len() {
-                let event = state.tape.events[i]
-                if event.kind == kind {
-                    found = .Some(bloodbox.core.HttpDivergence {
-                        event: event.seq,
-                        expected: .Some(event.op.clone()),
-                        obtained: .None,
-                    })
-                    break
-                }
-            }
-            match found {
-                .Some(d) => {
-                    state.divergence = .Some(d.clone())
-                    .Some(d)
-                },
-                .None => .None,
-            }
-        }
-    }
-    match pending {
-        .Some(d) => fail d,
-        .None => (),
-    }
 }
 
 priv fn decode_replay_reply(output: std.json.Value) -> Option<ReplayReply> {
@@ -454,7 +387,7 @@ priv fn marker_reply() -> ReplayReply {
 }
 
 priv fn replay_fetch(
-    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.Session>>,
     request: http.ClientRequest,
 ) -> Result<ReplayReply, http.ClientError> {
     let op: str = "${http.method_name(request.method)} ${request.url}"
@@ -484,7 +417,7 @@ priv fn replay_fetch(
 }
 
 pub layer HttpClient.Replay(
-    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.Session>>,
 ): http.Client {
     let store: std.sync.Shared<std.sync.Mutex<BodyPool>> = pool_store_new()
 
@@ -598,7 +531,7 @@ priv fn exchange_response(output: std.json.Value) -> http.Response {
 }
 
 pub layer HttpExchange.Replay(
-    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.Session>>,
 ): http.Exchange {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let routes: Vec<(http.Method, str)> = std.sync.Shared.with_mutex(tape) { state =>

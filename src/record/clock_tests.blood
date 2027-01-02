@@ -4,8 +4,8 @@ priv fn call_sleep(d: std.time.Duration) needs { std.sys.Clock } {
     std.sys.Clock.sleep(d)
 }
 
-priv fn new_tape() -> bloodbox.core.ClockTape {
-    bloodbox.core.ClockTape {
+priv fn new_tape() -> bloodbox.core.Session {
+    bloodbox.core.Session {
         tape: bloodbox.core.Tape {
             header: bloodbox.core.TapeHeader {
                 version: 1u64,
@@ -17,9 +17,11 @@ priv fn new_tape() -> bloodbox.core.ClockTape {
             },
             events: Vec.new<bloodbox.core.TapeEvent>(),
         },
-        next: 0u64,
+        next_clock: 0u64,
+        next_http_in: 0u64,
+        next_http_out: 0u64,
         divergence: .None,
-        reads_after_divergence: 0u64,
+        calls_after_divergence: 0u64,
     }
 }
 
@@ -45,8 +47,8 @@ test "clock readings are recorded and replayed in order" {
     }
     std.sync.Shared.with_mutex(tape) { mut state =>
         assert state.tape.events.len() == 4u64
-        assert state.next == 4u64
+        assert state.next_clock == 4u64
         assert state.divergence == .None
-        assert state.reads_after_divergence == 0u64
+        assert state.calls_after_divergence == 0u64
     }
 }

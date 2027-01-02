@@ -1,0 +1,125 @@
+namespace bloodbox.core
+
+priv layer InterleavedClock: std.sys.Clock {
+    fn now() -> u64 {
+        1000u64
+    }
+
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: 123456789i64 }
+    }
+
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        t.ns + 1i64
+    }
+
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv layer InterleavedApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/ping", 1u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        http.Response.text(200u16, "pong")
+    }
+}
+
+priv fn interleaved_session() -> Session {
+    Session {
+        tape: Tape {
+            header: TapeHeader {
+                version: 1u64,
+                id: "tape-session",
+                app: "demo-shop",
+                blood: "0.0.27",
+                commit: "abc123",
+                complete: true,
+            },
+            events: Vec.new<TapeEvent>(),
+        },
+        next_clock: 0u64,
+        next_http_in: 0u64,
+        next_http_out: 0u64,
+        divergence: .None,
+        calls_after_divergence: 0u64,
+    }
+}
+
+test "clock and HTTP events are recorded, encoded, decoded and replayed on one session" {
+    let session = std.sync.Shared.new_mutex(interleaved_session())
+    defer std.sync.Shared.release_mutex(move session)
+    let clock_recorder = std.sync.Shared.share(session)
+    let client_recorder = std.sync.Shared.share(session)
+    let exchange_recorder = std.sync.Shared.share(session)
+    provide {
+        InterleavedClock,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        InterleavedApp,
+        http.Exchange.FromApp,
+        bloodbox.record.Clock.Recording(move clock_recorder, "r1", .None),
+        bloodbox.record.HttpClient.Recording(move client_recorder, "r1", .None),
+        bloodbox.record.HttpExchange.Recording(move exchange_recorder, "r2", .None),
+    } {
+        http.ClientStubCtrl.on_get("/orders", 200u16, "ok")
+        assert std.sys.Clock.now() == 1000u64
+        let outgoing: http.ClientResponse = http.Client.get("https://example.test/orders")?
+        assert outgoing.status == 200u16
+        assert outgoing.text()? == "ok"
+        let incoming: http.TestRes = http.call_exchange(http.TestReq.get("/ping"))
+        assert incoming.status == 200u16
+        assert incoming.body_text()? == "pong"
+        assert std.sys.Clock.now() == 1000u64
+    }
+    let text = std.sync.Shared.with_mutex(session) { state =>
+        encode_tape(state.tape)
+    }
+    let decoded = decode_tape(text)?
+    assert decoded.events.len() == 4u64
+    assert decoded.events[0u64].seq == 1u64
+    assert decoded.events[0u64].kind == .ClockNow
+    assert decoded.events[0u64].req == "r1"
+    assert decoded.events[1u64].seq == 2u64
+    assert decoded.events[1u64].kind == .HttpOut
+    assert decoded.events[1u64].op == "GET https://example.test/orders"
+    assert decoded.events[2u64].seq == 3u64
+    assert decoded.events[2u64].kind == .HttpIn
+    assert decoded.events[2u64].req == "r2"
+    assert decoded.events[3u64].seq == 4u64
+    assert decoded.events[3u64].kind == .ClockNow
+    let replayer = std.sync.Shared.new_mutex(Session {
+        tape: decoded,
+        next_clock: 0u64,
+        next_http_in: 0u64,
+        next_http_out: 0u64,
+        divergence: .None,
+        calls_after_divergence: 0u64,
+    })
+    defer std.sync.Shared.release_mutex(move replayer)
+    let clock_replayer = std.sync.Shared.share(replayer)
+    let client_replayer = std.sync.Shared.share(replayer)
+    let exchange_replayer = std.sync.Shared.share(replayer)
+    provide {
+        bloodbox.replay.Clock.Replay(move clock_replayer),
+        bloodbox.replay.HttpClient.Replay(move client_replayer),
+        bloodbox.replay.HttpExchange.Replay(move exchange_replayer),
+    } {
+        assert std.sys.Clock.now() == 1000u64
+        let outgoing: http.ClientResponse = http.Client.get("https://example.test/orders")?
+        assert outgoing.status == 200u16
+        assert outgoing.text()? == "ok"
+        let incoming: http.TestRes = http.call_exchange(http.TestReq.get("/ping"))
+        assert incoming.status == 200u16
+        assert incoming.body_text()? == "pong"
+        assert std.sys.Clock.now() == 1000u64
+    }
+    std.sync.Shared.with_mutex(replayer) { state =>
+        assert state.next_clock == 4u64
+        assert state.next_http_in == 3u64
+        assert state.next_http_out == 2u64
+        assert state.divergence == .None
+        assert state.calls_after_divergence == 0u64
+    }
+}

@@ -1,7 +1,7 @@
 namespace bloodbox.core
 
 test "http events round-trip through the JSON Lines tape" {
-    let tape = std.sync.Shared.new_mutex(HttpTape {
+    let tape = std.sync.Shared.new_mutex(Session {
         tape: Tape {
             header: TapeHeader {
                 version: 1u64,
@@ -13,8 +13,9 @@ test "http events round-trip through the JSON Lines tape" {
             },
             events: Vec.new<TapeEvent>(),
         },
-        next_in: 0u64,
-        next_out: 0u64,
+        next_clock: 0u64,
+        next_http_in: 0u64,
+        next_http_out: 0u64,
         divergence: .None,
         calls_after_divergence: 0u64,
     })

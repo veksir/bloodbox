@@ -1,0 +1,78 @@
+namespace bloodbox.replay
+
+pub const MAX_CALLS_AFTER_DIVERGENCE: u64 = 4u64
+
+priv fn record_divergence(
+    mut state: bloodbox.core.Session,
+    event: u64,
+    expected: Option<str>,
+    obtained: Option<str>,
+) {
+    if state.divergence is .None {
+        state.divergence = .Some(bloodbox.core.Divergence {
+            event: event,
+            expected: expected.clone(),
+            obtained: obtained.clone(),
+        })
+    }
+}
+
+priv fn diverged(mut state: bloodbox.core.Session) -> bool {
+    if state.divergence is .Some(_) {
+        assert state.calls_after_divergence < MAX_CALLS_AFTER_DIVERGENCE
+        state.calls_after_divergence += 1u64
+        true
+    } else {
+        false
+    }
+}
+
+priv fn event_consumed(
+    state: bloodbox.core.Session,
+    index: u64,
+    kind: bloodbox.core.EventKind,
+) -> bool {
+    match kind {
+        bloodbox.core.EventKind.ClockNow => index < state.next_clock,
+        bloodbox.core.EventKind.ClockWall => index < state.next_clock,
+        bloodbox.core.EventKind.ClockZoneOffset => index < state.next_clock,
+        bloodbox.core.EventKind.ClockSleep => index < state.next_clock,
+        bloodbox.core.EventKind.HttpIn => index < state.next_http_in,
+        bloodbox.core.EventKind.HttpOut => index < state.next_http_out,
+        _ => false,
+    }
+}
+
+priv fn finish(
+    session: std.sync.Shared<std.sync.Mutex<bloodbox.core.Session>>,
+) -> () fails { bloodbox.core.Divergence } {
+    let pending: Option<bloodbox.core.Divergence> = std.sync.Shared.with_mutex(session) { mut state =>
+        if state.divergence is .Some(d) {
+            .Some(d.clone())
+        } else {
+            let found: Option<bloodbox.core.Divergence> = .None
+            for i in 0u64..state.tape.events.len() {
+                let event = state.tape.events[i]
+                if !event_consumed(state, i, event.kind) {
+                    found = .Some(bloodbox.core.Divergence {
+                        event: event.seq,
+                        expected: .Some(event.op.clone()),
+                        obtained: .None,
+                    })
+                    break
+                }
+            }
+            match found {
+                .Some(d) => {
+                    state.divergence = .Some(d.clone())
+                    .Some(d)
+                },
+                .None => .None,
+            }
+        }
+    }
+    match pending {
+        .Some(d) => fail d,
+        .None => (),
+    }
+}

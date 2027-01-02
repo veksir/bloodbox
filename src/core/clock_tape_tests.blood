@@ -41,12 +41,14 @@ priv fn new_header() -> TapeHeader {
     }
 }
 
-priv fn new_state(move tape: Tape) -> ClockTape {
-    ClockTape {
+priv fn new_state(move tape: Tape) -> Session {
+    Session {
         tape: tape,
-        next: 0u64,
+        next_clock: 0u64,
+        next_http_in: 0u64,
+        next_http_out: 0u64,
         divergence: .None,
-        reads_after_divergence: 0u64,
+        calls_after_divergence: 0u64,
     }
 }
 
@@ -148,7 +150,7 @@ test "clock events round-trip through the JSON Lines tape" {
         call_sleep(std.time.Duration { ns: 7i64 })
     }
     std.sync.Shared.with_mutex(replaying) { state =>
-        assert state.next == 6u64
+        assert state.next_clock == 6u64
         assert state.divergence == .None
     }
 }

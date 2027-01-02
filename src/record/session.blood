@@ -1,0 +1,26 @@
+namespace bloodbox.record
+
+priv fn append_session_event(
+    session: std.sync.Shared<std.sync.Mutex<bloodbox.core.Session>>,
+    req: str,
+    parent: Option<u64>,
+    kind: bloodbox.core.EventKind,
+    op: str,
+    input: std.json.Value,
+    output: std.json.Value,
+    error: std.json.Value,
+) {
+    std.sync.Shared.with_mutex(session) { mut state =>
+        let seq = state.tape.events.len() + 1u64
+        state.tape.events.push(bloodbox.core.TapeEvent {
+            seq: seq,
+            req: req.clone(),
+            parent: parent,
+            kind: kind,
+            op: op.clone(),
+            input: input.clone(),
+            output: output.clone(),
+            error: error.clone(),
+        })
+    }
+}

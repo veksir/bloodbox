@@ -1,7 +1,7 @@
 namespace bloodbox.replay
 
-priv fn new_http_tape() -> bloodbox.core.HttpTape {
-    bloodbox.core.HttpTape {
+priv fn new_http_tape() -> bloodbox.core.Session {
+    bloodbox.core.Session {
         tape: bloodbox.core.Tape {
             header: bloodbox.core.TapeHeader {
                 version: 1u64,
@@ -13,19 +13,19 @@ priv fn new_http_tape() -> bloodbox.core.HttpTape {
             },
             events: Vec.new<bloodbox.core.TapeEvent>(),
         },
-        next_in: 0u64,
-        next_out: 0u64,
+        next_clock: 0u64,
+        next_http_in: 0u64,
+        next_http_out: 0u64,
         divergence: .None,
         calls_after_divergence: 0u64,
     }
 }
 
 priv fn http_finish_error(
-    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
-    kind: bloodbox.core.EventKind,
-) -> Option<bloodbox.core.HttpDivergence> {
+    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.Session>>,
+) -> Option<bloodbox.core.Divergence> {
     try {
-        finish_http(tape, kind)?
+        finish(tape)?
         .None
     } catch {
         d => .Some(d)
@@ -51,8 +51,8 @@ test "an extra outgoing HTTP call records the first divergence and returns a mar
         assert extra.status == 0u16
     }
     std.sync.Shared.with_mutex(tape) { state =>
-        assert state.next_out == 1u64
-        assert state.next_in == 0u64
+        assert state.next_http_out == 1u64
+        assert state.next_http_in == 0u64
         assert state.calls_after_divergence == 0u64
         match state.divergence {
             .Some(d) => {
@@ -63,7 +63,7 @@ test "an extra outgoing HTTP call records the first divergence and returns a mar
             .None => assert false,
         }
     }
-    match http_finish_error(tape, .HttpOut) {
+    match http_finish_error(tape) {
         .Some(d) => {
             assert d.event == 2u64
             assert d.expected == .None
@@ -90,7 +90,7 @@ test "a different outgoing HTTP request records expected and obtained operations
         assert response.status == 0u16
     }
     std.sync.Shared.with_mutex(tape) { state =>
-        assert state.next_out == 0u64
+        assert state.next_http_out == 0u64
         match state.divergence {
             .Some(d) => {
                 assert d.event == 1u64
@@ -121,7 +121,7 @@ test "an unconsumed outgoing HTTP event fails replay at finish" {
         let first: http.ClientResponse = http.Client.get("https://example.test/orders")?
         assert first.status == 200u16
     }
-    match http_finish_error(tape, .HttpOut) {
+    match http_finish_error(tape) {
         .Some(d) => {
             assert d.event == 2u64
             assert d.expected == .Some("GET https://example.test/pay")
@@ -184,8 +184,8 @@ test "extra and unconsumed incoming HTTP events diverge on replay" {
         assert extra.status == 500u16
     }
     std.sync.Shared.with_mutex(tape) { state =>
-        assert state.next_in == 1u64
-        assert state.next_out == 0u64
+        assert state.next_http_in == 1u64
+        assert state.next_http_out == 0u64
         assert state.divergence is .Some(_)
     }
     let unconsumed = std.sync.Shared.new_mutex(new_http_tape())
@@ -212,10 +212,10 @@ test "extra and unconsumed incoming HTTP events diverge on replay" {
             error: std.json.Value.Null,
         }
         state.tape.events.push(extra_event)
-        state.next_in
+        state.next_http_in
     }
     assert second == 1u64
-    match http_finish_error(unconsumed, .HttpIn) {
+    match http_finish_error(unconsumed) {
         .Some(d) => {
             assert d.event == 2u64
             assert d.expected == .Some("GET /second")
@@ -253,11 +253,10 @@ test "incoming and outgoing HTTP replays use independent cursors" {
         assert response.status == 200u16
         assert response.body_text()? == "pong"
     }
-    assert http_finish_error(tape, .HttpOut) == .None
-    assert http_finish_error(tape, .HttpIn) == .None
+    assert http_finish_error(tape) == .None
     std.sync.Shared.with_mutex(tape) { state =>
-        assert state.next_in == 1u64
-        assert state.next_out == 2u64
+        assert state.next_http_in == 1u64
+        assert state.next_http_out == 2u64
         assert state.divergence == .None
     }
 }

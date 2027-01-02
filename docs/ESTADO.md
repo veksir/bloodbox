@@ -239,3 +239,21 @@
   - `blood lint` → `ok: 0 lint findings`.
   - `git diff --check` → sin salida (sin problemas de espacios).
 - **Incidencias:** ninguna.
+
+## Issue #15.1 — Cinta única y divergencia compartida
+
+- **Tarea:** resolver el punto 1 del issue #15: una sola sesión compartida por todas las capas, con `seq` global, cada servicio consumiendo solo sus eventos y una única `Divergence`.
+- **Rama:** `fix/issue-15-1-single-tape` (PR de esta tarea).
+- **Resultado:** completada.
+  - Añadido `src/core/session.blood` con `Session` (`tape`, `next_clock`, `next_http_in`, `next_http_out`, `divergence` y `calls_after_divergence`) y una única `Divergence { event, expected, obtained: Option<str> }`; eliminados `ClockTape`, `HttpTape`, `HttpDivergence` y `ClockOp`.
+  - Añadido `src/record/session.blood` con `append_session_event`: todas las capas de grabación de reloj y HTTP escriben en la misma `Session` con `seq` global.
+  - Adaptadas las capas `record` y `replay` de reloj y HTTP a `Shared<Mutex<Session>>`; cada replay avanza su cursor y se salta eventos de otros servicios. `src/replay/session.blood` centraliza `record_divergence`, `diverged`, `event_consumed` y `finish` (comprueba todos los eventos sin consumir).
+  - Tests: regresión previa que fallaba con un evento HTTP intercalado en `clock_tests.blood`; nuevo `src/core/session_tests.blood` graba reloj, HTTP saliente, HTTP entrante y reloj en una sola cinta, la codifica con `encode_tape`, la decodifica con `decode_tape`, la reproduce y comprueba cursores; nuevo `src/replay/session_tests.blood` comprueba que reloj y HTTP comparten la primera divergencia. Adaptados los tests existentes a `Session` y a la divergencia unificada.
+  - Documentado el diseño en `docs/adr/0003-sesion-unica-cinta.md`.
+- **Pendientes:** puntos 2 a 7 del issue #15, en orden.
+- **Comandos ejecutados:**
+  - Test de regresión inicial `blood test -k "clock replay skips non-clock events on a mixed tape"` → falla con `0 != 100` antes de la implementación.
+  - `blood test` → `ok listed=0 picked=32 executed=25 passed=32 failed=0 skipped=0 refused=0 cached=7`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** `blood lint` avisó `unwired_export` de `finish` al hacerlo `pub` en `src/replay/session.blood`; se dejó `priv` (accesible desde tests del mismo namespace) hasta que exista una ruta de producción que lo use.

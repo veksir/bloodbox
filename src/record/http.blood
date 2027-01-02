@@ -316,33 +316,8 @@ priv fn client_error_json(error: http.ClientError) -> std.json.Value {
     obj.finish()
 }
 
-priv fn append_http_event(
-    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
-    req: str,
-    parent: Option<u64>,
-    kind: bloodbox.core.EventKind,
-    op: str,
-    input: std.json.Value,
-    output: std.json.Value,
-    error: std.json.Value,
-) {
-    std.sync.Shared.with_mutex(tape) { mut state =>
-        let seq = state.tape.events.len() + 1u64
-        state.tape.events.push(bloodbox.core.TapeEvent {
-            seq: seq,
-            req: req.clone(),
-            parent: parent,
-            kind: kind,
-            op: op.clone(),
-            input: input.clone(),
-            output: output.clone(),
-            error: error.clone(),
-        })
-    }
-}
-
 priv fn fetch_client(
-    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.Session>>,
     req: str,
     parent: Option<u64>,
     request: http.ClientRequest,
@@ -355,7 +330,7 @@ priv fn fetch_client(
         http.Client.open(request)?
     } catch {
         error => {
-            append_http_event(
+            append_session_event(
                 tape,
                 req,
                 parent,
@@ -382,7 +357,7 @@ priv fn fetch_client(
         }
     } catch {
         error => {
-            append_http_event(
+            append_session_event(
                 tape,
                 req,
                 parent,
@@ -397,7 +372,7 @@ priv fn fetch_client(
     }
     let body_text: str = bytes_to_text(body.view_of())
     let output = response_output_json(status, headers, body_text)
-    append_http_event(
+    append_session_event(
         tape,
         req,
         parent,
@@ -415,7 +390,7 @@ priv fn fetch_client(
 }
 
 pub layer HttpClient.Recording(
-    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.Session>>,
     move req: str,
     move parent: Option<u64>,
 ): http.Client needs { http.Client } {
@@ -496,7 +471,7 @@ priv fn exchange_response_json(response: http.Response) -> std.json.Value {
 }
 
 pub layer HttpExchange.Recording(
-    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.Session>>,
     move req_id: str,
     move parent: Option<u64>,
 ): http.Exchange needs { http.Exchange } {
@@ -513,7 +488,7 @@ pub layer HttpExchange.Recording(
         match outcome {
             http.Outcome.Reply(response) => {
                 let output = exchange_response_json(response)
-                append_http_event(
+                append_session_event(
                     tape,
                     req_id,
                     parent,
@@ -526,7 +501,7 @@ pub layer HttpExchange.Recording(
                 http.Outcome.Reply(response)
             },
             other => {
-                append_http_event(
+                append_session_event(
                     tape,
                     req_id,
                     parent,

@@ -11,8 +11,8 @@ priv layer PingApp: http.App {
     }
 }
 
-priv fn new_http_tape() -> bloodbox.core.HttpTape {
-    bloodbox.core.HttpTape {
+priv fn new_http_tape() -> bloodbox.core.Session {
+    bloodbox.core.Session {
         tape: bloodbox.core.Tape {
             header: bloodbox.core.TapeHeader {
                 version: 1u64,
@@ -24,8 +24,9 @@ priv fn new_http_tape() -> bloodbox.core.HttpTape {
             },
             events: Vec.new<bloodbox.core.TapeEvent>(),
         },
-        next_in: 0u64,
-        next_out: 0u64,
+        next_clock: 0u64,
+        next_http_in: 0u64,
+        next_http_out: 0u64,
         divergence: .None,
         calls_after_divergence: 0u64,
     }
@@ -93,8 +94,8 @@ test "HTTP client request headers and body are recorded and replayed" {
         assert response.url == "https://example.test/pay"
     }
     std.sync.Shared.with_mutex(tape) { state =>
-        assert state.next_out == 1u64
-        assert state.next_in == 0u64
+        assert state.next_http_out == 1u64
+        assert state.next_http_in == 0u64
         assert state.calls_after_divergence == 0u64
         assert state.tape.events.len() == 1u64
         assert state.divergence == .None
@@ -121,8 +122,8 @@ test "HTTP incoming requests are recorded and replayed without the app" {
         assert response.body_text()? == "pong"
     }
     std.sync.Shared.with_mutex(tape) { state =>
-        assert state.next_in == 1u64
-        assert state.next_out == 0u64
+        assert state.next_http_in == 1u64
+        assert state.next_http_out == 0u64
         assert state.tape.events.len() == 1u64
         assert state.divergence == .None
     }

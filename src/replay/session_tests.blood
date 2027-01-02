@@ -1,0 +1,83 @@
+namespace bloodbox.replay
+
+priv fn mixed_session() -> bloodbox.core.Session {
+    bloodbox.core.Session {
+        tape: bloodbox.core.Tape {
+            header: bloodbox.core.TapeHeader {
+                version: 1u64,
+                id: "tape-mixed-replay",
+                app: "demo-shop",
+                blood: "0.0.27",
+                commit: "abc123",
+                complete: true,
+            },
+            events: [
+                bloodbox.core.TapeEvent {
+                    seq: 1u64,
+                    req: "r1",
+                    parent: .None,
+                    kind: bloodbox.core.EventKind.ClockWall,
+                    op: "wall",
+                    input: std.json.Value.Null,
+                    output: std.json.Value.from_i64(123i64),
+                    error: std.json.Value.Null,
+                },
+                bloodbox.core.TapeEvent {
+                    seq: 2u64,
+                    req: "r1",
+                    parent: .None,
+                    kind: bloodbox.core.EventKind.HttpOut,
+                    op: "GET https://example.test/orders",
+                    input: std.json.Value.Null,
+                    output: std.json.Value.Null,
+                    error: std.json.Value.Null,
+                },
+            ].to_vec(),
+        },
+        next_clock: 0u64,
+        next_http_in: 0u64,
+        next_http_out: 0u64,
+        divergence: .None,
+        calls_after_divergence: 0u64,
+    }
+}
+
+test "clock and HTTP share the first divergence on a session" {
+    let session = std.sync.Shared.new_mutex(mixed_session())
+    defer std.sync.Shared.release_mutex(move session)
+    let clock_replayer = std.sync.Shared.share(session)
+    let client_replayer = std.sync.Shared.share(session)
+    provide {
+        Clock.Replay(move clock_replayer),
+        HttpClient.Replay(move client_replayer),
+    } {
+        assert std.sys.Clock.now() == 0u64
+        let response: http.ClientResponse = http.Client.get("https://example.test/orders")?
+        assert response.status == 0u16
+    }
+    std.sync.Shared.with_mutex(session) { state =>
+        match state.divergence {
+            .Some(d) => {
+                assert d.event == 1u64
+                assert d.expected == .Some("wall")
+                assert d.obtained == .Some("now")
+            },
+            .None => assert false,
+        }
+        assert state.calls_after_divergence == 1u64
+    }
+    let outcome: Option<bloodbox.core.Divergence> = try {
+        finish(session)?
+        .None
+    } catch {
+        d => .Some(d)
+    }
+    match outcome {
+        .Some(d) => {
+            assert d.event == 1u64
+            assert d.expected == .Some("wall")
+            assert d.obtained == .Some("now")
+        },
+        .None => assert false,
+    }
+}
