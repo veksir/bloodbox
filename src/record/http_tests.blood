@@ -11,32 +11,119 @@ priv layer PingApp: http.App {
     }
 }
 
-test "HTTP client and exchange requests are recorded" {
-    let client_log = std.sync.Shared.new_mutex(Vec.new<str>())
-    defer std.sync.Shared.release_mutex(move client_log)
-    let client_handle = std.sync.Shared.share(client_log)
+priv fn new_http_tape() -> bloodbox.core.HttpTape {
+    bloodbox.core.HttpTape {
+        tape: bloodbox.core.Tape {
+            header: bloodbox.core.TapeHeader {
+                version: 1u64,
+                id: "tape-http",
+                app: "demo-shop",
+                blood: "0.0.27",
+                commit: "abc123",
+                complete: true,
+            },
+            events: Vec.new<bloodbox.core.TapeEvent>(),
+        },
+        next_in: 0u64,
+        next_out: 0u64,
+        divergence: .None,
+        calls_after_divergence: 0u64,
+    }
+}
+
+test "HTTP client and exchange requests are recorded on the tape" {
+    let tape = std.sync.Shared.new_mutex(new_http_tape())
+    defer std.sync.Shared.release_mutex(move tape)
+    let client_tape = std.sync.Shared.share(tape)
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_get("/orders", 200u16, "ok")
-        provide { bloodbox.record.HttpClient.Recording(move client_handle) } {
+        provide { bloodbox.record.HttpClient.Recording(move client_tape, "r1", .None) } {
             let response: http.ClientResponse = http.Client.get("https://example.test/orders")?
             assert response.status == 200u16
             assert response.text()? == "ok"
         }
     }
-    std.sync.Shared.with_mutex(client_log) { mut entries =>
-        assert entries.len() == 1u64
-        assert entries[0u64] == "https://example.test/orders"
-    }
-    let server_log = std.sync.Shared.new_mutex(Vec.new<str>())
-    defer std.sync.Shared.release_mutex(move server_log)
-    let server_handle = std.sync.Shared.share(server_log)
-    provide { PingApp, http.Exchange.FromApp, bloodbox.record.HttpExchange.Recording(move server_handle) } {
+    let server_tape = std.sync.Shared.share(tape)
+    provide { PingApp, http.Exchange.FromApp, bloodbox.record.HttpExchange.Recording(move server_tape, "r1", .None) } {
         let response: http.TestRes = http.call_exchange(http.TestReq.get("/ping"))
         assert response.status == 200u16
         assert response.body_text()? == "pong"
     }
-    std.sync.Shared.with_mutex(server_log) { mut entries =>
-        assert entries.len() == 1u64
-        assert entries[0u64] == "/ping"
+    std.sync.Shared.with_mutex(tape) { state =>
+        assert state.tape.events.len() == 2u64
+        let out = state.tape.events[0u64]
+        assert out.seq == 1u64
+        assert out.kind == .HttpOut
+        assert out.op == "GET https://example.test/orders"
+        assert out.input.get("body")?.as_str() == .Some("")
+        assert out.output.get("status")?.as_u64() == .Some(200u64)
+        assert out.output.get("body")?.as_str() == .Some("ok")
+        let input_event = state.tape.events[1u64]
+        assert input_event.seq == 2u64
+        assert input_event.kind == .HttpIn
+        assert input_event.op == "GET /ping"
+        assert input_event.output.get("status")?.as_u64() == .Some(200u64)
+        assert input_event.output.get("content_type")?.as_str() == .Some("text/plain")
+        assert input_event.output.get("body")?.as_str() == .Some("pong")
+    }
+}
+
+test "HTTP client request headers and body are recorded and replayed" {
+    let tape = std.sync.Shared.new_mutex(new_http_tape())
+    defer std.sync.Shared.release_mutex(move tape)
+    let recorder = std.sync.Shared.share(tape)
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/pay", 201u16, "{\"paid\":true}")
+        provide { bloodbox.record.HttpClient.Recording(move recorder, "r1", .None) } {
+            let request: http.ClientRequest =
+                http.ClientRequest.post("https://example.test/pay").with_text_body("{\"order\":\"A1\"}")
+            let response: http.ClientResponse = http.Client.execute(request)?
+            assert response.status == 201u16
+            assert response.text()? == "{\"paid\":true}"
+        }
+    }
+    let replayer = std.sync.Shared.share(tape)
+    provide { bloodbox.replay.HttpClient.Replay(move replayer) } {
+        let request: http.ClientRequest =
+            http.ClientRequest.post("https://example.test/pay").with_text_body("{\"order\":\"A1\"}")
+        let response: http.ClientResponse = http.Client.execute(request)?
+        assert response.status == 201u16
+        assert response.text()? == "{\"paid\":true}"
+        assert response.method == .Post
+        assert response.url == "https://example.test/pay"
+    }
+    std.sync.Shared.with_mutex(tape) { state =>
+        assert state.next_out == 1u64
+        assert state.next_in == 0u64
+        assert state.calls_after_divergence == 0u64
+        assert state.tape.events.len() == 1u64
+        assert state.divergence == .None
+        let event = state.tape.events[0u64]
+        assert event.input.get("body")?.as_str() == .Some("{\"order\":\"A1\"}")
+        assert event.output.get("status")?.as_u64() == .Some(201u64)
+        assert event.output.get("body")?.as_str() == .Some("{\"paid\":true}")
+    }
+}
+
+test "HTTP incoming requests are recorded and replayed without the app" {
+    let tape = std.sync.Shared.new_mutex(new_http_tape())
+    defer std.sync.Shared.release_mutex(move tape)
+    let recorder = std.sync.Shared.share(tape)
+    provide { PingApp, http.Exchange.FromApp, bloodbox.record.HttpExchange.Recording(move recorder, "r1", .None) } {
+        let response: http.TestRes = http.call_exchange(http.TestReq.get("/ping"))
+        assert response.status == 200u16
+        assert response.body_text()? == "pong"
+    }
+    let replayer = std.sync.Shared.share(tape)
+    provide { bloodbox.replay.HttpExchange.Replay(move replayer) } {
+        let response: http.TestRes = http.call_exchange(http.TestReq.get("/ping"))
+        assert response.status == 200u16
+        assert response.body_text()? == "pong"
+    }
+    std.sync.Shared.with_mutex(tape) { state =>
+        assert state.next_in == 1u64
+        assert state.next_out == 0u64
+        assert state.tape.events.len() == 1u64
+        assert state.divergence == .None
     }
 }

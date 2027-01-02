@@ -1,22 +1,543 @@
 namespace bloodbox.record
 
-pub layer HttpClient.Recording(move log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): http.Client needs { http.Client } {
-    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        std.sync.Shared.with_mutex(log) { mut entries => entries.push(req.url.clone()) }
-        http.Client.open(req)?
-    }
-    ..
+priv const READ_CHUNK_BYTES: u64 = http.CLIENT_READ_CHUNK_BYTES
+
+priv struct BodySlot {
+    priv live: bool,
+    priv gen: u32,
+    priv method: http.Method,
+    priv url: str,
+    priv body: Vec<u8>,
+    priv cursor: u64,
 }
 
-pub layer HttpExchange.Recording(move log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): http.Exchange needs { http.Exchange } {
+priv struct BodyPool {
+    priv cap: http.BodyMintCap,
+    priv slots: Vec<BodySlot>,
+    priv free_list: Vec<u32>,
+}
+
+priv struct Fetched {
+    priv status: u16,
+    priv headers: http.ClientHeaders,
+    priv body: Vec<u8>,
+}
+
+priv fn pool_new() -> BodyPool {
+    BodyPool {
+        cap: http.next_client_issuer(),
+        slots: Vec.new<BodySlot>(),
+        free_list: Vec.new<u32>(),
+    }
+}
+
+priv fn pool_store_new() -> std.sync.Shared<std.sync.Mutex<BodyPool>> {
+    std.sync.Shared.new_mutex<BodyPool>(pool_new())
+}
+
+priv fn pool_cap(store: std.sync.Shared<std.sync.Mutex<BodyPool>>) -> http.BodyMintCap {
+    std.sync.Shared.with_mutex<BodyPool, http.BodyMintCap>(store, |mut st: BodyPool| -> http.BodyMintCap {
+        st.cap
+    })
+}
+
+priv fn pool_alloc(
+    mut pool: BodyPool,
+    method: http.Method,
+    url: str,
+    move body: Vec<u8>,
+) -> Option<(http.BodyMintCap, u32, u32)> {
+    let reused: Option<u32> = if pool.free_list.len() > 0u64 {
+        try {
+            Option.Some(pool.free_list.pop()?)
+        } catch {
+            NotFound {} => Option.None,
+        }
+    } else {
+        Option.None
+    }
+    let (slot_u32, gen, reuse): (u32, u32, bool) = match reused {
+        .Some(s) => (s, pool.slots[s.to_u64()].gen, true),
+        .None => {
+            let idx: u64 = pool.slots.len()
+            if idx >= std.u32.MAX.to_u64() {
+                return .None
+            }
+            (idx.to_u32(), 1u32, false)
+        },
+    }
+    let entry: BodySlot = BodySlot {
+        live: true,
+        gen: gen,
+        method: method,
+        url: url.clone(),
+        body: body,
+        cursor: 0u64,
+    }
+    if reuse {
+        pool.slots.set(slot_u32.to_u64(), move entry) ?? ()
+    } else {
+        pool.slots.push(move entry)
+    }
+    Option.Some((pool.cap, slot_u32, gen))
+}
+
+priv fn pool_mint(
+    store: std.sync.Shared<std.sync.Mutex<BodyPool>>,
+    method: http.Method,
+    url: str,
+    move body: Vec<u8>,
+) -> http.BodyHandle fails { http.ClientError } {
+    let outcome: Option<(http.BodyMintCap, u32, u32)> = .None
+    std.sync.Shared.with_mutex<BodyPool, ()>(store, |mut pool: BodyPool| {
+        outcome = pool_alloc(mut pool, method, url, move body)
+    })
+    match outcome {
+        .Some((cap, slot, gen)) => http.BodyHandle.mint(cap, slot, gen),
+        .None => fail http.ClientError.Request {
+            method: method,
+            url: url.clone(),
+            kind: http.RequestError.Transport { detail: "http body slot table exhausted" },
+        },
+    }
+}
+
+priv fn pool_resolve(
+    pool: BodyPool,
+    issuer: u64,
+    slot: u32,
+    gen: u32,
+) -> Result<u64, http.ClientError> {
+    if issuer == 0u64 || issuer != pool.cap.id() {
+        return Result<u64, http.ClientError>.Err {
+            error: http.invalid_body_handle_error(
+                http.Method.Get,
+                "",
+                "body handle belongs to a different http.Client provider",
+            ),
+        }
+    }
+    let idx: u64 = slot.to_u64()
+    if idx >= pool.slots.len() || !pool.slots[idx].live || pool.slots[idx].gen != gen {
+        return Result<u64, http.ClientError>.Err {
+            error: http.invalid_body_handle_error(
+                http.Method.Get,
+                "",
+                "body handle is invalid or already closed",
+            ),
+        }
+    }
+    Result<u64, http.ClientError>.Ok { value: idx }
+}
+
+priv fn pool_read_locked(
+    mut pool: BodyPool,
+    issuer: u64,
+    slot: u32,
+    gen: u32,
+    max_bytes: u64,
+) -> Result<http.ClientBodyChunk, http.ClientError> {
+    let idx: u64 = match pool_resolve(pool, issuer, slot, gen) {
+        .Ok(i) => i,
+        .Err(error) => return Result<http.ClientBodyChunk, http.ClientError>.Err { error },
+    }
+    let total: u64 = pool.slots[idx].body.len()
+    let cur: u64 = pool.slots[idx].cursor
+    let rem: u64 = if cur < total { total - cur } else { 0u64 }
+    let take: u64 = if max_bytes < rem { max_bytes } else { rem }
+    if take > 0u64 {
+        let data: Vec<u8> = Vec.with_capacity_u8(take)
+        data.push_bytes(pool.slots[idx].body.view_of()[cur..cur + take])
+        let next_cur: u64 = cur + take
+        pool.slots[idx].cursor = next_cur
+        return Result<http.ClientBodyChunk, http.ClientError>.Ok {
+            value: http.ClientBodyChunk { data: data, done: next_cur >= total },
+        }
+    }
+    Result<http.ClientBodyChunk, http.ClientError>.Ok {
+        value: http.ClientBodyChunk { data: [], done: true },
+    }
+}
+
+priv fn pool_read(
+    store: std.sync.Shared<std.sync.Mutex<BodyPool>>,
+    handle: http.BodyHandle,
+    max_bytes: u64,
+) -> http.ClientBodyChunk fails { http.ClientError } {
+    let cap: http.BodyMintCap = pool_cap(store)
+    let .Some((slot, gen)) = http.BodyHandle.parts(cap, handle) else {
+        fail http.invalid_body_handle_error(
+            http.Method.Get,
+            "",
+            "body handle belongs to a different http.Client provider",
+        )
+    }
+    let outcome: Result<http.ClientBodyChunk, http.ClientError> =
+        Result<http.ClientBodyChunk, http.ClientError>.Ok {
+            value: http.ClientBodyChunk { data: [], done: true },
+        }
+    std.sync.Shared.with_mutex<BodyPool, ()>(store, |mut pool: BodyPool| {
+        outcome = pool_read_locked(mut pool, cap.id(), slot, gen, max_bytes)
+    })
+    match outcome {
+        .Ok(value) => value,
+        .Err(error) => fail error,
+    }
+}
+
+priv fn pool_close_locked(
+    mut pool: BodyPool,
+    issuer: u64,
+    slot: u32,
+    gen: u32,
+) -> Option<http.ClientError> {
+    let idx: u64 = match pool_resolve(pool, issuer, slot, gen) {
+        .Ok(i) => i,
+        .Err(error) => return .Some(error),
+    }
+    let next_gen: u32 = if pool.slots[idx].gen == std.u32.MAX { 1u32 } else { pool.slots[idx].gen + 1u32 }
+    let cleared: BodySlot = BodySlot {
+        live: false,
+        gen: next_gen,
+        method: http.Method.Get,
+        url: "",
+        body: [],
+        cursor: 0u64,
+    }
+    pool.slots.set(idx, move cleared) ?? ()
+    pool.free_list.push(slot)
+    .None
+}
+
+priv fn pool_close(
+    store: std.sync.Shared<std.sync.Mutex<BodyPool>>,
+    move handle: http.BodyHandle,
+) fails { http.ClientError } {
+    let cap: http.BodyMintCap = pool_cap(store)
+    let .Some((slot, gen)) = http.BodyHandle.unpack(cap, move handle) else {
+        fail http.invalid_body_handle_error(
+            http.Method.Get,
+            "",
+            "body handle belongs to a different http.Client provider",
+        )
+    }
+    let err_opt: Option<http.ClientError> = .None
+    std.sync.Shared.with_mutex<BodyPool, ()>(store, |mut pool: BodyPool| {
+        err_opt = pool_close_locked(mut pool, cap.id(), slot, gen)
+    })
+    match err_opt {
+        .None => (),
+        .Some(error) => fail error,
+    }
+}
+
+priv fn client_body_text(body: http.ClientBody) -> str {
+    match body {
+        .Empty => "",
+        .Bytes { data } => std.text.from_utf8_slice(data.view_of()) ?? "",
+        .Text { data } => data.clone(),
+        .Json { data } => data.clone(),
+    }
+}
+
+priv fn headers_to_text(headers: http.ClientHeaders) -> str {
+    let entries = headers.entries()
+    let out: str = std.text.with_capacity(64u64)
+    for i in 0u64..entries.len() {
+        out.push(entries[i].name)
+        out.push(": ")
+        let value: str = std.text.from_utf8_slice(entries[i].value.view_of()) ?? ""
+        out.push(value)
+        out.push("\r\n")
+    }
+    out
+}
+
+priv fn bytes_to_text(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+priv fn request_input_json(request: http.ClientRequest) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("headers", std.json.Value.Str { value: headers_to_text(request.headers) })
+    obj.push("body", std.json.Value.Str { value: client_body_text(request.body) })
+    obj.finish()
+}
+
+priv fn response_output_json(status: u16, headers: http.ClientHeaders, body: str) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("status", std.json.Value.from_u64(status.to_u64()))
+    obj.push("headers", std.json.Value.Str { value: headers_to_text(headers) })
+    obj.push("body", std.json.Value.Str { value: body.clone() })
+    obj.finish()
+}
+
+priv fn request_error_name(kind: http.RequestError) -> str {
+    match kind {
+        .InvalidUrl { .. } => "InvalidUrl",
+        .InvalidHeader { .. } => "InvalidHeader",
+        .Insecure => "Insecure",
+        .PrivateAddress { .. } => "PrivateAddress",
+        .Downgrade { .. } => "Downgrade",
+        .BadRedirect { .. } => "BadRedirect",
+        .TooManyRedirects { .. } => "TooManyRedirects",
+        .Connect { .. } => "Connect",
+        .Dns { .. } => "Dns",
+        .Tls { .. } => "Tls",
+        .Timeout { .. } => "Timeout",
+        .Cancelled => "Cancelled",
+        .Transport { .. } => "Transport",
+        .BodyRead { .. } => "BodyRead",
+    }
+}
+
+priv fn response_error_name(kind: http.ResponseError) -> str {
+    match kind {
+        .Status => "Status",
+        .BodyTooLarge { .. } => "BodyTooLarge",
+        .Decode { .. } => "Decode",
+        .Malformed { .. } => "Malformed",
+    }
+}
+
+priv fn client_error_json(error: http.ClientError) -> std.json.Value {
+    let obj = std.json.object()
+    match error {
+        .Request { kind, .. } => {
+            obj.push("kind", std.json.Value.Str { value: "Request" })
+            obj.push("detail", std.json.Value.Str { value: request_error_name(kind) })
+        },
+        .Response { status, kind, .. } => {
+            obj.push("kind", std.json.Value.Str { value: "Response" })
+            obj.push("status", std.json.Value.from_u64(status.to_u64()))
+            obj.push("detail", std.json.Value.Str { value: response_error_name(kind) })
+        },
+    }
+    obj.finish()
+}
+
+priv fn append_http_event(
+    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    req: str,
+    parent: Option<u64>,
+    kind: bloodbox.core.EventKind,
+    op: str,
+    input: std.json.Value,
+    output: std.json.Value,
+    error: std.json.Value,
+) {
+    std.sync.Shared.with_mutex(tape) { mut state =>
+        let seq = state.tape.events.len() + 1u64
+        state.tape.events.push(bloodbox.core.TapeEvent {
+            seq: seq,
+            req: req.clone(),
+            parent: parent,
+            kind: kind,
+            op: op.clone(),
+            input: input.clone(),
+            output: output.clone(),
+            error: error.clone(),
+        })
+    }
+}
+
+priv fn fetch_client(
+    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    req: str,
+    parent: Option<u64>,
+    request: http.ClientRequest,
+) -> Fetched needs { http.Client } fails { http.ClientError } {
+    let method: http.Method = request.method
+    let url: str = request.url.clone()
+    let op: str = "${http.method_name(method)} ${url}"
+    let input = request_input_json(request)
+    let opened: http.OpenedResponse = try {
+        http.Client.open(request)?
+    } catch {
+        error => {
+            append_http_event(
+                tape,
+                req,
+                parent,
+                bloodbox.core.EventKind.HttpOut,
+                op,
+                input,
+                std.json.Value.Null,
+                client_error_json(error),
+            )
+            fail error
+        },
+    }
+    let (status, headers, inner_body): (u16, http.ClientHeaders, http.BodyHandle) =
+        http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move inner_body)
+    let body: Vec<u8> = Vec.with_capacity_u8(READ_CHUNK_BYTES)
+    let done: bool = false
+    try {
+        while !done {
+            let chunk: http.ClientBodyChunk = http.Client.read_body(mut inner_body, READ_CHUNK_BYTES)?
+            let http.ClientBodyChunk { data, done: chunk_done } = move chunk
+            body.push_bytes(data.view_of())
+            done = chunk_done
+        }
+    } catch {
+        error => {
+            append_http_event(
+                tape,
+                req,
+                parent,
+                bloodbox.core.EventKind.HttpOut,
+                op,
+                input,
+                std.json.Value.Null,
+                client_error_json(error),
+            )
+            fail error
+        },
+    }
+    let body_text: str = bytes_to_text(body.view_of())
+    let output = response_output_json(status, headers, body_text)
+    append_http_event(
+        tape,
+        req,
+        parent,
+        bloodbox.core.EventKind.HttpOut,
+        op,
+        input,
+        output,
+        std.json.Value.Null,
+    )
+    Fetched {
+        status: status,
+        headers: headers,
+        body: body,
+    }
+}
+
+pub layer HttpClient.Recording(
+    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    move req: str,
+    move parent: Option<u64>,
+): http.Client needs { http.Client } {
+    let store: std.sync.Shared<std.sync.Mutex<BodyPool>> = pool_store_new()
+
+    fn open(request: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let fetched = fetch_client(tape, req, parent, request)?
+        let body: Vec<u8> = fetched.body
+        let handle: http.BodyHandle = pool_mint(store, request.method, request.url, move body)?
+        http.OpenedResponse.new(fetched.status, move fetched.headers, move handle)
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        pool_read(store, handle, max_bytes)?
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        pool_close(store, move handle)?
+    }
+
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let _ = max_in_flight
+        let out: Vec<Result<http.ClientResponse, http.ClientError>> = []
+        out.reserve(reqs.len())
+        for i in 0u64..reqs.len() {
+            let request: http.ClientRequest = reqs[i].clone()
+            let res: Result<http.ClientResponse, http.ClientError> = try {
+                let fetched = fetch_client(tape, req, parent, request)?
+                Result<http.ClientResponse, http.ClientError>.Ok {
+                    value: http.ClientResponse {
+                        status: fetched.status,
+                        headers: fetched.headers,
+                        body: fetched.body,
+                        method: request.method,
+                        url: request.url.clone(),
+                    },
+                }
+            } catch {
+                error => Result<http.ClientResponse, http.ClientError>.Err { error: error },
+            }
+            out.push(move res)
+        }
+        out
+    }
+}
+
+priv fn request_headers_text(request: http.Request) -> str {
+    let raw: [u8] = request.rx.view_of()
+    let span: std.bytes.Span = request.head.headers
+    let start: u64 = span.off.to_u64()
+    let end: u64 = start + span.len.to_u64()
+    if end > raw.len() {
+        return ""
+    }
+    bytes_to_text(raw[start..end])
+}
+
+priv fn exchange_body_text(request: http.Request) -> str {
+    bytes_to_text(request.body_bytes())
+}
+
+priv fn exchange_input_json(request: http.Request) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("headers", std.json.Value.Str { value: request_headers_text(request) })
+    obj.push("body", std.json.Value.Str { value: exchange_body_text(request) })
+    obj.finish()
+}
+
+priv fn exchange_response_json(response: http.Response) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("status", std.json.Value.from_u64(response.status.to_u64()))
+    obj.push("content_type", std.json.Value.Str { value: response.content_type.clone() })
+    obj.push("headers", std.json.Value.Str { value: response.headers.clone() })
+    let body = response.body.clone()
+    let body_text: str = bytes_to_text(http.Body.as_bytes(body))
+    obj.push("body", std.json.Value.Str { value: body_text })
+    obj.finish()
+}
+
+pub layer HttpExchange.Recording(
+    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    move req_id: str,
+    move parent: Option<u64>,
+): http.Exchange needs { http.Exchange } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.Exchange.routes(mut b)?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let method: http.Method = http.Request.method(req)
         let path: str = std.text.from_utf8_slice(req.path()) ?? ""
-        std.sync.Shared.with_mutex(log) { mut entries => entries.push(path) }
-        http.Exchange.handle(meta, mut req, body)
+        let op: str = "${http.method_name(method)} ${path}"
+        let input = exchange_input_json(req)
+        let outcome: http.Outcome = http.Exchange.handle(meta, mut req, body)
+        match outcome {
+            http.Outcome.Reply(response) => {
+                let output = exchange_response_json(response)
+                append_http_event(
+                    tape,
+                    req_id,
+                    parent,
+                    bloodbox.core.EventKind.HttpIn,
+                    op,
+                    input,
+                    output,
+                    std.json.Value.Null,
+                )
+                http.Outcome.Reply(response)
+            },
+            other => {
+                append_http_event(
+                    tape,
+                    req_id,
+                    parent,
+                    bloodbox.core.EventKind.HttpIn,
+                    op,
+                    input,
+                    std.json.Value.Null,
+                    std.json.Value.Null,
+                )
+                other
+            },
+        }
     }
-    ..
 }

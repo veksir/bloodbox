@@ -260,7 +260,7 @@ Reglas: todo bug corregido lleva primero un test que falla. Los tests no usan re
 **Salida:** H1 y H2 funcionan. Si no, se rediseña o se abandona.
 
 ### Fase 1: grabar y reproducir
-- [x] T1.1 Tipos y cinta. [x] T1.2 Capa de reloj. [ ] T1.3 HTTP. [ ] T1.4 Divergencias. [ ] T1.5 `inspect` y `replay`.
+- [x] T1.1 Tipos y cinta. [x] T1.2 Capa de reloj. [x] T1.3 HTTP. [ ] T1.4 Divergencias. [ ] T1.5 `inspect` y `replay`.
 
 **Salida:** una petición se reproduce sin red. Tag `v0.0.1`.
 
