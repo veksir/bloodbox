@@ -1,0 +1,648 @@
+namespace bloodbox.replay
+
+pub const MAX_CALLS_AFTER_DIVERGENCE: u64 = 4u64
+
+priv struct BodySlot {
+    priv live: bool,
+    priv gen: u32,
+    priv method: http.Method,
+    priv url: str,
+    priv body: Vec<u8>,
+    priv cursor: u64,
+}
+
+priv struct BodyPool {
+    priv cap: http.BodyMintCap,
+    priv slots: Vec<BodySlot>,
+    priv free_list: Vec<u32>,
+}
+
+priv struct ReplayReply {
+    priv status: u16,
+    priv headers: http.ClientHeaders,
+    priv body: Vec<u8>,
+}
+
+priv fn pool_new() -> BodyPool {
+    BodyPool {
+        cap: http.next_client_issuer(),
+        slots: Vec.new<BodySlot>(),
+        free_list: Vec.new<u32>(),
+    }
+}
+
+priv fn pool_store_new() -> std.sync.Shared<std.sync.Mutex<BodyPool>> {
+    std.sync.Shared.new_mutex<BodyPool>(pool_new())
+}
+
+priv fn pool_cap(store: std.sync.Shared<std.sync.Mutex<BodyPool>>) -> http.BodyMintCap {
+    std.sync.Shared.with_mutex<BodyPool, http.BodyMintCap>(store, |mut st: BodyPool| -> http.BodyMintCap {
+        st.cap
+    })
+}
+
+priv fn pool_alloc(
+    mut pool: BodyPool,
+    method: http.Method,
+    url: str,
+    move body: Vec<u8>,
+) -> Option<(http.BodyMintCap, u32, u32)> {
+    let reused: Option<u32> = if pool.free_list.len() > 0u64 {
+        try {
+            Option.Some(pool.free_list.pop()?)
+        } catch {
+            NotFound {} => Option.None,
+        }
+    } else {
+        Option.None
+    }
+    let (slot_u32, gen, reuse): (u32, u32, bool) = match reused {
+        .Some(s) => (s, pool.slots[s.to_u64()].gen, true),
+        .None => {
+            let idx: u64 = pool.slots.len()
+            if idx >= std.u32.MAX.to_u64() {
+                return .None
+            }
+            (idx.to_u32(), 1u32, false)
+        },
+    }
+    let entry: BodySlot = BodySlot {
+        live: true,
+        gen: gen,
+        method: method,
+        url: url.clone(),
+        body: body,
+        cursor: 0u64,
+    }
+    if reuse {
+        pool.slots.set(slot_u32.to_u64(), move entry) ?? ()
+    } else {
+        pool.slots.push(move entry)
+    }
+    Option.Some((pool.cap, slot_u32, gen))
+}
+
+priv fn pool_mint(
+    store: std.sync.Shared<std.sync.Mutex<BodyPool>>,
+    method: http.Method,
+    url: str,
+    move body: Vec<u8>,
+) -> http.BodyHandle fails { http.ClientError } {
+    let outcome: Option<(http.BodyMintCap, u32, u32)> = .None
+    std.sync.Shared.with_mutex<BodyPool, ()>(store, |mut pool: BodyPool| {
+        outcome = pool_alloc(mut pool, method, url, move body)
+    })
+    match outcome {
+        .Some((cap, slot, gen)) => http.BodyHandle.mint(cap, slot, gen),
+        .None => fail http.ClientError.Request {
+            method: method,
+            url: url.clone(),
+            kind: http.RequestError.Transport { detail: "http replay body slot table exhausted" },
+        },
+    }
+}
+
+priv fn pool_resolve(
+    pool: BodyPool,
+    issuer: u64,
+    slot: u32,
+    gen: u32,
+) -> Result<u64, http.ClientError> {
+    if issuer == 0u64 || issuer != pool.cap.id() {
+        return Result<u64, http.ClientError>.Err {
+            error: http.invalid_body_handle_error(
+                http.Method.Get,
+                "",
+                "body handle belongs to a different http.Client provider",
+            ),
+        }
+    }
+    let idx: u64 = slot.to_u64()
+    if idx >= pool.slots.len() || !pool.slots[idx].live || pool.slots[idx].gen != gen {
+        return Result<u64, http.ClientError>.Err {
+            error: http.invalid_body_handle_error(
+                http.Method.Get,
+                "",
+                "body handle is invalid or already closed",
+            ),
+        }
+    }
+    Result<u64, http.ClientError>.Ok { value: idx }
+}
+
+priv fn pool_read_locked(
+    mut pool: BodyPool,
+    issuer: u64,
+    slot: u32,
+    gen: u32,
+    max_bytes: u64,
+) -> Result<http.ClientBodyChunk, http.ClientError> {
+    let idx: u64 = match pool_resolve(pool, issuer, slot, gen) {
+        .Ok(i) => i,
+        .Err(error) => return Result<http.ClientBodyChunk, http.ClientError>.Err { error },
+    }
+    let total: u64 = pool.slots[idx].body.len()
+    let cur: u64 = pool.slots[idx].cursor
+    let rem: u64 = if cur < total { total - cur } else { 0u64 }
+    let take: u64 = if max_bytes < rem { max_bytes } else { rem }
+    if take > 0u64 {
+        let data: Vec<u8> = Vec.with_capacity_u8(take)
+        data.push_bytes(pool.slots[idx].body.view_of()[cur..cur + take])
+        let next_cur: u64 = cur + take
+        pool.slots[idx].cursor = next_cur
+        return Result<http.ClientBodyChunk, http.ClientError>.Ok {
+            value: http.ClientBodyChunk { data: data, done: next_cur >= total },
+        }
+    }
+    Result<http.ClientBodyChunk, http.ClientError>.Ok {
+        value: http.ClientBodyChunk { data: [], done: true },
+    }
+}
+
+priv fn pool_read(
+    store: std.sync.Shared<std.sync.Mutex<BodyPool>>,
+    handle: http.BodyHandle,
+    max_bytes: u64,
+) -> http.ClientBodyChunk fails { http.ClientError } {
+    let cap: http.BodyMintCap = pool_cap(store)
+    let .Some((slot, gen)) = http.BodyHandle.parts(cap, handle) else {
+        fail http.invalid_body_handle_error(
+            http.Method.Get,
+            "",
+            "body handle belongs to a different http.Client provider",
+        )
+    }
+    let outcome: Result<http.ClientBodyChunk, http.ClientError> =
+        Result<http.ClientBodyChunk, http.ClientError>.Ok {
+            value: http.ClientBodyChunk { data: [], done: true },
+        }
+    std.sync.Shared.with_mutex<BodyPool, ()>(store, |mut pool: BodyPool| {
+        outcome = pool_read_locked(mut pool, cap.id(), slot, gen, max_bytes)
+    })
+    match outcome {
+        .Ok(value) => value,
+        .Err(error) => fail error,
+    }
+}
+
+priv fn pool_close_locked(
+    mut pool: BodyPool,
+    issuer: u64,
+    slot: u32,
+    gen: u32,
+) -> Option<http.ClientError> {
+    let idx: u64 = match pool_resolve(pool, issuer, slot, gen) {
+        .Ok(i) => i,
+        .Err(error) => return .Some(error),
+    }
+    let next_gen: u32 = if pool.slots[idx].gen == std.u32.MAX { 1u32 } else { pool.slots[idx].gen + 1u32 }
+    let cleared: BodySlot = BodySlot {
+        live: false,
+        gen: next_gen,
+        method: http.Method.Get,
+        url: "",
+        body: [],
+        cursor: 0u64,
+    }
+    pool.slots.set(idx, move cleared) ?? ()
+    pool.free_list.push(slot)
+    .None
+}
+
+priv fn pool_close(
+    store: std.sync.Shared<std.sync.Mutex<BodyPool>>,
+    move handle: http.BodyHandle,
+) fails { http.ClientError } {
+    let cap: http.BodyMintCap = pool_cap(store)
+    let .Some((slot, gen)) = http.BodyHandle.unpack(cap, move handle) else {
+        fail http.invalid_body_handle_error(
+            http.Method.Get,
+            "",
+            "body handle belongs to a different http.Client provider",
+        )
+    }
+    let err_opt: Option<http.ClientError> = .None
+    std.sync.Shared.with_mutex<BodyPool, ()>(store, |mut pool: BodyPool| {
+        err_opt = pool_close_locked(mut pool, cap.id(), slot, gen)
+    })
+    match err_opt {
+        .None => (),
+        .Some(error) => fail error,
+    }
+}
+
+priv fn bytes_to_text(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+priv fn text_to_bytes(text: str) -> Vec<u8> {
+    std.bytes.of_str(text)
+}
+
+priv fn client_body_text(body: http.ClientBody) -> str {
+    match body {
+        .Empty => "",
+        .Bytes { data } => bytes_to_text(data.view_of()),
+        .Text { data } => data.clone(),
+        .Json { data } => data.clone(),
+    }
+}
+
+priv fn headers_to_text(headers: http.ClientHeaders) -> str {
+    let entries = headers.entries()
+    let out: str = std.text.with_capacity(64u64)
+    for i in 0u64..entries.len() {
+        out.push(entries[i].name)
+        out.push(": ")
+        let value: str = bytes_to_text(entries[i].value.view_of())
+        out.push(value)
+        out.push("\r\n")
+    }
+    out
+}
+
+priv fn parse_client_headers(text: str) -> http.ClientHeaders {
+    let headers: http.ClientHeaders = http.ClientHeaders.new()
+    let lines = text.lines()
+    for i in 0u64..lines.len() {
+        let line = lines[i]
+        let n: u64 = line.len()
+        let colon: u64 = n
+        for j in 0u64..n {
+            if line.byte(j) == ':' {
+                colon = j
+                break
+            }
+        }
+        if colon > 0u64 && colon < n {
+            let name: str = line[0..colon].trim()
+            let value: str = line[colon + 1u64..n].trim()
+            if name.len() > 0u64 {
+                headers.append(name, value) ?? ()
+            }
+        }
+    }
+    headers
+}
+
+priv fn request_input_json(request: http.ClientRequest) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("headers", std.json.Value.Str { value: headers_to_text(request.headers) })
+    obj.push("body", std.json.Value.Str { value: client_body_text(request.body) })
+    obj.finish()
+}
+
+priv fn request_headers_text(request: http.Request) -> str {
+    let raw: [u8] = request.rx.view_of()
+    let span: std.bytes.Span = request.head.headers
+    let start: u64 = span.off.to_u64()
+    let end: u64 = start + span.len.to_u64()
+    if end > raw.len() {
+        return ""
+    }
+    bytes_to_text(raw[start..end])
+}
+
+priv fn exchange_input_json(request: http.Request) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("headers", std.json.Value.Str { value: request_headers_text(request) })
+    obj.push("body", std.json.Value.Str { value: bytes_to_text(request.body_bytes()) })
+    obj.finish()
+}
+
+priv fn record_http_divergence(
+    mut state: bloodbox.core.HttpTape,
+    event: u64,
+    expected: Option<str>,
+    obtained: Option<str>,
+) {
+    if state.divergence is .None {
+        state.divergence = .Some(bloodbox.core.HttpDivergence {
+            event: event,
+            expected: expected.clone(),
+            obtained: obtained.clone(),
+        })
+    }
+}
+
+priv fn http_diverged(mut state: bloodbox.core.HttpTape) -> bool {
+    if state.divergence is .Some(_) {
+        assert state.calls_after_divergence < MAX_CALLS_AFTER_DIVERGENCE
+        state.calls_after_divergence += 1u64
+        true
+    } else {
+        false
+    }
+}
+
+priv fn consume_event(
+    mut state: bloodbox.core.HttpTape,
+    kind: bloodbox.core.EventKind,
+    op: str,
+    input: std.json.Value,
+) -> Option<bloodbox.core.TapeEvent> {
+    if http_diverged(mut state) {
+        return .None
+    }
+    let index: u64 = if kind == bloodbox.core.EventKind.HttpIn {
+        state.next_in
+    } else {
+        state.next_out
+    }
+    while index < state.tape.events.len() {
+        let event: bloodbox.core.TapeEvent = state.tape.events[index].clone()
+        if event.kind == kind {
+            if event.op != op {
+                record_http_divergence(
+                    mut state,
+                    event.seq,
+                    .Some(event.op.clone()),
+                    .Some(op.clone()),
+                )
+                return .None
+            }
+            if event.input != input {
+                record_http_divergence(
+                    mut state,
+                    event.seq,
+                    .Some(std.json.Value.encode(event.input)),
+                    .Some(std.json.Value.encode(input)),
+                )
+                return .None
+            }
+            if kind == bloodbox.core.EventKind.HttpIn {
+                state.next_in = index + 1u64
+            } else {
+                state.next_out = index + 1u64
+            }
+            return .Some(event)
+        }
+        index += 1u64
+    }
+    record_http_divergence(
+        mut state,
+        state.tape.events.len() + 1u64,
+        .None,
+        .Some(op.clone()),
+    )
+    .None
+}
+
+priv fn finish_http(
+    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    kind: bloodbox.core.EventKind,
+) -> () fails { bloodbox.core.HttpDivergence } {
+    let pending: Option<bloodbox.core.HttpDivergence> = std.sync.Shared.with_mutex(tape) { mut state =>
+        if state.divergence is .Some(d) {
+            .Some(d.clone())
+        } else {
+            let start: u64 = if kind == bloodbox.core.EventKind.HttpIn {
+                state.next_in
+            } else {
+                state.next_out
+            }
+            let found: Option<bloodbox.core.HttpDivergence> = .None
+            for i in start..state.tape.events.len() {
+                let event = state.tape.events[i]
+                if event.kind == kind {
+                    found = .Some(bloodbox.core.HttpDivergence {
+                        event: event.seq,
+                        expected: .Some(event.op.clone()),
+                        obtained: .None,
+                    })
+                    break
+                }
+            }
+            match found {
+                .Some(d) => {
+                    state.divergence = .Some(d.clone())
+                    .Some(d)
+                },
+                .None => .None,
+            }
+        }
+    }
+    match pending {
+        .Some(d) => fail d,
+        .None => (),
+    }
+}
+
+priv fn decode_replay_reply(output: std.json.Value) -> Option<ReplayReply> {
+    let status_value = output.get("status") ?? std.json.Value.Null
+    let headers_value = output.get("headers") ?? std.json.Value.Null
+    let body_value = output.get("body") ?? std.json.Value.Null
+    let .Some(status_u64) = status_value.as_u64() else { return .None }
+    let .Some(headers_text) = headers_value.as_str() else { return .None }
+    let .Some(body_text) = body_value.as_str() else { return .None }
+    if status_u64 > std.u16.MAX.to_u64() {
+        return .None
+    }
+    Option.Some(ReplayReply {
+        status: status_u64.to_u16(),
+        headers: parse_client_headers(headers_text),
+        body: text_to_bytes(body_text),
+    })
+}
+
+priv fn marker_reply() -> ReplayReply {
+    ReplayReply {
+        status: 0u16,
+        headers: http.ClientHeaders.new(),
+        body: Vec.new<u8>(),
+    }
+}
+
+priv fn replay_fetch(
+    tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+    request: http.ClientRequest,
+) -> Result<ReplayReply, http.ClientError> {
+    let op: str = "${http.method_name(request.method)} ${request.url}"
+    let input = request_input_json(request)
+    let event_opt: Option<bloodbox.core.TapeEvent> = std.sync.Shared.with_mutex(tape) { mut state =>
+        consume_event(mut state, bloodbox.core.EventKind.HttpOut, op, input)
+    }
+    let .Some(event) = event_opt else {
+        return Result<ReplayReply, http.ClientError>.Ok { value: marker_reply() }
+    }
+    let error_value = event.error.clone()
+    if !error_value.is_null() {
+        let detail_value = error_value.get("detail") ?? std.json.Value.Null
+        let detail: str = detail_value.as_str() ?? "recorded HTTP client error"
+        return Result<ReplayReply, http.ClientError>.Err {
+            error: http.ClientError.Request {
+                method: request.method,
+                url: request.url.clone(),
+                kind: http.RequestError.Transport { detail: detail.clone() },
+            },
+        }
+    }
+    match decode_replay_reply(event.output.clone()) {
+        .Some(reply) => Result<ReplayReply, http.ClientError>.Ok { value: reply },
+        .None => Result<ReplayReply, http.ClientError>.Ok { value: marker_reply() },
+    }
+}
+
+pub layer HttpClient.Replay(
+    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+): http.Client {
+    let store: std.sync.Shared<std.sync.Mutex<BodyPool>> = pool_store_new()
+
+    fn open(request: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let outcome = replay_fetch(tape, request)
+        let reply: ReplayReply = match outcome {
+            .Ok(value) => value,
+            .Err(error) => fail error,
+        }
+        let handle: http.BodyHandle = pool_mint(store, request.method, request.url, move reply.body)?
+        http.OpenedResponse.new(reply.status, move reply.headers, move handle)
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        pool_read(store, handle, max_bytes)?
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        pool_close(store, move handle)?
+    }
+
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let _ = max_in_flight
+        let out: Vec<Result<http.ClientResponse, http.ClientError>> = []
+        out.reserve(reqs.len())
+        for i in 0u64..reqs.len() {
+            let request: http.ClientRequest = reqs[i].clone()
+            let res: Result<http.ClientResponse, http.ClientError> = try {
+                let reply = replay_fetch(tape, request)?
+                Result<http.ClientResponse, http.ClientError>.Ok {
+                    value: http.ClientResponse {
+                        status: reply.status,
+                        headers: reply.headers,
+                        body: reply.body,
+                        method: request.method,
+                        url: request.url.clone(),
+                    },
+                }
+            } catch {
+                error => Result<http.ClientResponse, http.ClientError>.Err { error: error },
+            }
+            out.push(move res)
+        }
+        out
+    }
+}
+
+priv fn op_method(op: str) -> str {
+    let n: u64 = op.len()
+    for i in 0u64..n {
+        if op.byte(i) == ' ' {
+            return op[0..i].clone()
+        }
+    }
+    op.clone()
+}
+
+priv fn op_path(op: str) -> str {
+    let n: u64 = op.len()
+    for i in 0u64..n {
+        if op.byte(i) == ' ' {
+            if i + 1u64 <= n {
+                return op[i + 1u64..n].clone()
+            }
+            return ""
+        }
+    }
+    ""
+}
+
+priv fn parse_method(name: str) -> http.Method {
+    match name {
+        "GET" => http.Method.Get,
+        "HEAD" => http.Method.Head,
+        "POST" => http.Method.Post,
+        "PUT" => http.Method.Put,
+        "DELETE" => http.Method.Delete,
+        "PATCH" => http.Method.Patch,
+        "OPTIONS" => http.Method.Options,
+        "CONNECT" => http.Method.Connect,
+        "TRACE" => http.Method.Trace,
+        "QUERY" => http.Method.Query,
+        _ => http.Method.Get,
+    }
+}
+
+priv fn exchange_response(output: std.json.Value) -> http.Response {
+    if output.is_null() {
+        return http.Response { status: 500u16, content_type: "", headers: "", body: http.Body.Empty }
+    }
+    let status_value = output.get("status") ?? std.json.Value.Null
+    let status_u64: u64 = status_value.as_u64() ?? 0u64
+    let status: u16 = if status_u64 <= std.u16.MAX.to_u64() { status_u64.to_u16() } else { 0u16 }
+    let content_type_value = output.get("content_type") ?? std.json.Value.Null
+    let headers_value = output.get("headers") ?? std.json.Value.Null
+    let body_value = output.get("body") ?? std.json.Value.Null
+    let content_type: str = content_type_value.as_str() ?? ""
+    let headers: str = headers_value.as_str() ?? ""
+    let body_text: str = body_value.as_str() ?? ""
+    let body: http.Body = if body_text.len() > 0u64 {
+        http.Body.Text(body_text)
+    } else {
+        http.Body.Empty
+    }
+    http.Response {
+        status: status,
+        content_type: content_type.clone(),
+        headers: headers.clone(),
+        body: body,
+    }
+}
+
+pub layer HttpExchange.Replay(
+    move tape: std.sync.Shared<std.sync.Mutex<bloodbox.core.HttpTape>>,
+): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let routes: Vec<(http.Method, str)> = std.sync.Shared.with_mutex(tape) { state =>
+            let found = Vec.new<(http.Method, str)>()
+            for i in 0u64..state.tape.events.len() {
+                let event = state.tape.events[i]
+                if event.kind == bloodbox.core.EventKind.HttpIn {
+                    let method: http.Method = parse_method(op_method(event.op))
+                    let path: str = op_path(event.op)
+                    let exists: bool = for j in 0u64..found.len() {
+                        if found[j].0 == method && found[j].1 == path {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if !exists {
+                        found.push((method, path.clone()))
+                    }
+                }
+            }
+            found
+        }
+        for i in 0u64..routes.len() {
+            b.add(routes[i].0, routes[i].1.clone(), (i + 1u64).to_u32())?
+        }
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let method: http.Method = http.Request.method(req)
+        let path: str = std.text.from_utf8_slice(req.path()) ?? ""
+        let op: str = "${http.method_name(method)} ${path}"
+        let input = exchange_input_json(req)
+        let event_opt: Option<bloodbox.core.TapeEvent> = std.sync.Shared.with_mutex(tape) { mut state =>
+            consume_event(mut state, bloodbox.core.EventKind.HttpIn, op, input)
+        }
+        match event_opt {
+            .Some(event) => http.Outcome.Reply(exchange_response(event.output.clone())),
+            .None => http.Outcome.Reply(http.Response {
+                status: 500u16,
+                content_type: "",
+                headers: "",
+                body: http.Body.Empty,
+            }),
+        }
+    }
+}

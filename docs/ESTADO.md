@@ -198,3 +198,25 @@
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** `gh pr edit` falla con GraphQL Projects clásico retirado; se usó la API REST mediante `gh api`.
+
+## T1.3 — Capa HTTP sobre la cinta
+
+- **Tarea:** T1.3 HTTP: grabar y reproducir tráfico HTTP entrante (`http.in`) y saliente (`http.out`) en la cinta JSON Lines, sin red real en reproducción.
+- **Rama:** `feat/t1-3-http` (pendiente de publicar).
+- **Resultado:** completada.
+  - Añadido `src/core/http.blood`: `HttpDivergence` (`event`, `expected`, `obtained`) y `HttpTape` con la `Tape`, cursores independientes `next_in` y `next_out`, primera divergencia y `calls_after_divergence`.
+  - Reescrito `src/record/http.blood`: eliminadas las capas de spike basadas en `Vec<str>`.
+    - `HttpClient.Recording` llama al `http.Client` real, drena el cuerpo de la respuesta con un `BodyPool` propio, registra `http.out` con `op = "MÉTODO url"`, cabeceras y cuerpo de entrada, estado/cabeceras/cuerpo de salida, y registra también los errores de cliente.
+    - `HttpExchange.Recording` delega `routes` y `handle`, registra `http.in` con método/ruta, cabeceras y cuerpo de entrada y la respuesta (`status`, `content_type`, `headers`, `body`); los resultados que no son `Reply` se conservan y se registran con salida nula.
+  - Añadido `src/replay/http.blood`:
+    - `HttpClient.Replay` empareja eventos `http.out` por `op` y `in`, reproduce la respuesta o el error grabados sin `http.Client` interno y sirve el cuerpo desde su propio `BodyPool`; devuelve un marcador (`status` 0) tras divergencia.
+    - `HttpExchange.Replay` declara las rutas deducidas de los eventos `http.in`, responde con la respuesta grabada sin ejecutar la app y devuelve un marcador (`status` 500, estado válido en el cable) tras divergencia.
+    - `consume_event`, `finish_http` y la lógica de primera divergencia/4 llamadas tras divergencia siguen el patrón del ADR 0001.
+  - Tests añadidos: `src/core/http_tape_tests.blood` (ida y vuelta JSON Lines de `http.out`), `src/record/http_tests.blood` (grabación de cliente y exchange, cuerpo y cabeceras, replay de saliente y entrante) y `src/replay/http_tests.blood` (divergencia por llamada extra o petición distinta, evento sin consumir, error de cliente grabado, cursores independientes para `http.in`/`http.out`).
+  - Todos los tests HTTP usan `http.Client.Stub` y `http.TestReq`/`call_exchange`; no hay red real ni secretos.
+- **Pendientes:** T1.4 (divergencias); publicar la rama `feat/t1-3-http`.
+- **Comandos ejecutados:**
+  - `blood test` → `ok listed=0 picked=29 executed=22 passed=29 failed=0 skipped=0 refused=0 cached=7`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+- **Incidencias:** se resolvieron errores de compilación de Blood durante el desarrollo (orden `needs`/`fails`, nombres duplicados en `bloodbox.replay`, parámetros `mut` en closures, préstamos y movimiento de `BodyHandle`); los helpers quedan `priv` y las capas compilan sin avisos. `http.Exchange` normaliza estados fuera de `100..=599` a `500`, por lo que el marcador de replay entrante usa `500` explícitamente.
