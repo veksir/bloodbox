@@ -202,7 +202,7 @@
 ## T1.3 — Capa HTTP sobre la cinta
 
 - **Tarea:** T1.3 HTTP: grabar y reproducir tráfico HTTP entrante (`http.in`) y saliente (`http.out`) en la cinta JSON Lines, sin red real en reproducción.
-- **Rama:** `feat/t1-3-http` (pendiente de publicar).
+- **Rama:** `feat/t1-3-http` (fusionada en `main` mediante PR #13, `44fd81b`).
 - **Resultado:** completada.
   - Añadido `src/core/http.blood`: `HttpDivergence` (`event`, `expected`, `obtained`) y `HttpTape` con la `Tape`, cursores independientes `next_in` y `next_out`, primera divergencia y `calls_after_divergence`.
   - Reescrito `src/record/http.blood`: eliminadas las capas de spike basadas en `Vec<str>`.
@@ -214,9 +214,28 @@
     - `consume_event`, `finish_http` y la lógica de primera divergencia/4 llamadas tras divergencia siguen el patrón del ADR 0001.
   - Tests añadidos: `src/core/http_tape_tests.blood` (ida y vuelta JSON Lines de `http.out`), `src/record/http_tests.blood` (grabación de cliente y exchange, cuerpo y cabeceras, replay de saliente y entrante) y `src/replay/http_tests.blood` (divergencia por llamada extra o petición distinta, evento sin consumir, error de cliente grabado, cursores independientes para `http.in`/`http.out`).
   - Todos los tests HTTP usan `http.Client.Stub` y `http.TestReq`/`call_exchange`; no hay red real ni secretos.
-- **Pendientes:** T1.4 (divergencias); publicar la rama `feat/t1-3-http`.
+- **Pendientes:** T1.4 (divergencias).
 - **Comandos ejecutados:**
   - `blood test` → `ok listed=0 picked=29 executed=22 passed=29 failed=0 skipped=0 refused=0 cached=7`.
   - `blood check` → `ok: check`.
   - `blood lint` → `ok: 0 lint findings`.
 - **Incidencias:** se resolvieron errores de compilación de Blood durante el desarrollo (orden `needs`/`fails`, nombres duplicados en `bloodbox.replay`, parámetros `mut` en closures, préstamos y movimiento de `BodyHandle`); los helpers quedan `priv` y las capas compilan sin avisos. `http.Exchange` normaliza estados fuera de `100..=599` a `500`, por lo que el marcador de replay entrante usa `500` explícitamente.
+
+## Revisión del README
+
+- **Tarea:** revisar `README.md`, actualizarlo al estado real del proyecto y mantenerlo organizado.
+- **Rama:** `docs/readme-update` (pendiente de publicar).
+- **Resultado:** completada.
+  - Estado actualizado: fase 0 completada y fase 1 en curso (cinta JSON Lines, reloj y HTTP grabados/reproducidos; T1.4 y T1.5 pendientes).
+  - Separadas las capacidades en «Available today»/«Planned for v0.1» (y sus equivalentes en español) para distinguir lo implementado de lo planificado.
+  - Aclarado que la CLI `bloodbox` no existe todavía, que la redacción aún no está implementada y que los cuerpos HTTP binarios/no UTF-8 y los resultados HTTP de streaming/upgrade/abort no se reproducen todavía.
+  - Completadas las secciones en español que faltaban (ejemplo rápido y cómo funciona) y alineadas con la versión inglesa.
+  - Actualizada la hoja de ruta con el estado de cada fase y añadidas referencias a `docs/PROYECTO.md` y `docs/ESTADO.md`.
+  - Corregido en la entrada T1.3 el estado de la rama `feat/t1-3-http`, ya fusionada en `main` mediante PR #13.
+- **Pendientes:** T1.4 (divergencias); publicar la rama `docs/readme-update`.
+- **Comandos ejecutados:**
+  - `blood test` → `ok listed=0 picked=29 executed=22 passed=29 failed=0 skipped=0 refused=0 cached=7`.
+  - `blood check` → `ok: check`.
+  - `blood lint` → `ok: 0 lint findings`.
+  - `git diff --check` → sin salida (sin problemas de espacios).
+- **Incidencias:** ninguna.
